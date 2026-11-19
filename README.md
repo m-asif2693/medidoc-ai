@@ -15,7 +15,7 @@ retrieval (vector + full-text, fused with RRF)** and **page-level, verified cita
 | 2 | Synthetic sample PDFs + evaluation harness (hit rate, correctness, faithfulness) | ✅ |
 | 3 | HIPAA-style safeguards: PHI redaction, audit logging, secrets | ✅ |
 | 4 | Node/TypeScript gateway: JWT, RBAC, audit, rate limiting, SMART on FHIR OAuth2 | ✅ |
-| 5 | Next.js dashboard | ⏳ |
+| 5 | Next.js dashboard | ✅ |
 | 6 | Docker, GitHub Actions CI, Terraform (AWS) | ⏳ |
 
 ---
@@ -301,6 +301,42 @@ sequenceDiagram
 To try it against the sandbox: log in as the clinician, call `GET /fhir/launch`, open the
 returned URL, pick a patient, and you land back on the app. Then call `GET /fhir/patient` and
 `POST /fhir/observations`.
+
+## Web dashboard (Next.js 16 App Router + TypeScript + Tailwind 4)
+
+```bash
+cd web && npm install
+npm run dev            # http://localhost:3000, expects the gateway on :4000
+npm run lint && npm run typecheck && npm run build
+```
+
+The browser talks **only to the gateway** (`NEXT_PUBLIC_GATEWAY_URL`, default
+`http://localhost:4000`). It never contacts the AI service, the database or the EHR directly.
+
+| Page | What it shows |
+|---|---|
+| `/login` | Sign in with a seeded demo account |
+| `/documents` | Drag-and-drop upload with a real progress bar (XHR upload events), then a *processing* state while OCR and extraction run. Also the document list with extraction status. |
+| `/documents/[id]` | Metadata (including the pseudonymous `patient_ref`) and the lab-results table: **H/L flags highlighted** (row tint plus badge), LOINC codes linked to loinc.org. **View FHIR JSON** opens a dialog with copy and download. A chat panel is scoped to the document. |
+| `/chat` | Questions across all documents or a selected subset. **Clickable citations** show filename and page, expand to the supporting snippet (with a "verified" mark when the quote was found verbatim), and link to the document. |
+| `/admin/audit` | Admin-only audit table: filter by user/action, paging, outcome badges (401/403 in red) |
+| `/ehr` | SMART on FHIR: connect to the sandbox, view the in-context patient, write a document's lab results back as Observations |
+
+Notes:
+
+* **Authorization is the gateway's job.** Navigation hides features the user lacks permission
+  for (from `/auth/me`), but that is UX only.
+* **Token storage trade-off.** The JWT lives in `sessionStorage` (cleared when the tab closes)
+  with a 1-hour expiry, and a 401 signs the user out. An httpOnly cookie would keep the token
+  away from XSS, but needs same-site deployment plus CSRF protection. That is the production
+  choice behind a single domain.
+* **Accessibility.** Labelled inputs, visible focus rings, `aria-live` chat, progressbar roles,
+  and high-contrast colour coding. Flags are also shown as text (High/Low), not colour alone.
+* Security headers are set in `next.config.ts`, `poweredByHeader` is off, and a persistent
+  *synthetic data only* banner is shown.
+* **What was verified.** `next build`, typecheck and lint pass. An end-to-end run served every
+  page from the standalone server and checked the gateway's CORS preflight for the browser's
+  upload and chat calls. The UI was not exercised in a real browser in this environment.
 
 ## HIPAA-style safeguards
 
