@@ -22,6 +22,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
+from app import repository
 from app.config import Settings
 from app.main import create_app
 from app.ocr import OcrPage
@@ -87,13 +88,16 @@ class FakeOcr:
 
 
 class FakeOpenAI:
-    """Implements just the two SDK calls the service makes."""
+    """Implements just the two SDK calls the service makes, recording every input
+    so tests can assert that no identifiers ever reach the LLM provider."""
 
     def __init__(self) -> None:
         self.embeddings = SimpleNamespace(create=self._embed)
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._chat))
+        self.calls: list[Any] = []
 
     def _embed(self, *, model: str, input: list[str], dimensions: int) -> Any:
+        self.calls.append(input)
         return SimpleNamespace(
             data=[
                 SimpleNamespace(index=i, embedding=hash_embedding(text, dimensions))
@@ -102,6 +106,7 @@ class FakeOpenAI:
         )
 
     def _chat(self, *, model: str, messages: list[dict], response_format: dict, **_: Any) -> Any:
+        self.calls.append(messages)
         if response_format["json_schema"]["name"] == "lab_report":
             return chat_completion(json.dumps(EXTRACTION))
         # grounded answer: cite the first source line containing a question keyword
@@ -145,8 +150,14 @@ def client() -> Any:
 
 
 def _upload(client: TestClient, marker: bytes, name: str) -> Any:
+    return _upload_with(client, marker, name, {})
+
+
+def _upload_with(client: TestClient, marker: bytes, name: str, headers: dict[str, str]) -> Any:
     return client.post(
-        "/documents", files={"file": (name, b"%PDF-1.4 synthetic " + marker, "application/pdf")}
+        "/documents",
+        headers=headers,
+        files={"file": (name, b"%PDF-1.4 synthetic " + marker, "application/pdf")},
     )
 
 
@@ -228,6 +239,63 @@ def test_unknown_document_and_bad_input(client):
     bad = client.post("/documents", files={"file": ("x.exe", b"MZ\x90\x00", "image/png")})
     assert bad.status_code == 415  # magic bytes win over the claimed content type
     assert client.post("/chat", json={"question": "   "}).status_code == 422
+
+
+def test_llm_never_sees_identifiers_and_every_access_is_audited(client):
+    headers = {
+        "X-User-Id": "u-clinician-7",
+        "X-User-Role": "clinician",
+        "X-Forwarded-For": "203.0.113.7, 10.0.0.2",
+    }
+    upload = _upload_with(client, b"doc-a", "synthetic-a.pdf", headers)
+    assert upload.status_code in (200, 201)  # may already exist from an earlier test
+    doc_id = upload.json()["id"]
+    assert client.get(f"/documents/{doc_id}", headers=headers).status_code == 200
+    assert client.get(f"/documents/{doc_id}/fhir", headers=headers).status_code == 200
+    chat = client.post(
+        "/chat",
+        headers=headers,
+        json={
+            "question": "What was the hemoglobin for MRN SYN-100234?",
+            "document_ids": [doc_id],
+            "include_context": True,
+        },
+    ).json()
+
+    # 1. PHI minimisation: across every embedding/chat call made in this module, the
+    #    LLM provider received placeholders, never the identifiers.
+    sent = json.dumps(client.app.state.services.llm.calls)
+    for secret in ("Jordan Sample", "SYN-100234"):
+        assert secret not in sent
+    assert "[NAME]" in sent
+    assert "[MRN]" in sent
+    # chunks served back as context/snippets are the redacted ones
+    assert any("[NAME]" in c["content"] for c in chat["context"])
+
+    # 2. Audit trail: who, what, which resource, from where, outcome.
+    pool = client.app.state.services.pool
+    with pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT action, resource, status_code, role, host(ip) FROM audit_logs "
+            "WHERE user_id = 'u-clinician-7' ORDER BY id"
+        ).fetchall()
+    assert [r[0] for r in rows] == ["document.upload", "document.view", "fhir.export", "chat.query"]
+    assert rows[0][1] == rows[1][1] == rows[2][1] == f"document:{doc_id}"
+    assert rows[3][1] == f"documents:{doc_id}"  # question text is never stored
+    assert [r[2] for r in rows][1:] == [200, 200, 200]
+    assert {r[3] for r in rows} == {"clinician"}
+    assert {r[4] for r in rows} == {"203.0.113.7"}  # first X-Forwarded-For hop
+
+
+def test_failed_audit_write_withholds_the_response(client, monkeypatch):
+    def audit_store_down(*_: Any, **__: Any) -> None:
+        raise RuntimeError("audit store unavailable")
+
+    monkeypatch.setattr(repository, "insert_audit_log", audit_store_down)
+    response = client.get("/documents")
+    assert response.status_code == 500
+    assert "could not be audited" in response.json()["detail"]
+    assert client.get("/health").status_code == 200  # non-PHI endpoints are unaffected
 
 
 def test_audit_log_is_append_only(client):

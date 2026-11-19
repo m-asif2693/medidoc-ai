@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 
 from . import __version__
 from .api import router
+from .audit import audit_middleware
 from .config import get_settings
 from .errors import ServiceError
 from .logging_config import configure_logging
@@ -64,6 +65,10 @@ def create_app(services_factory: Callable[[], Services] = _default_services) -> 
     @app.exception_handler(ServiceError)
     async def _service_error(_: Request, exc: ServiceError) -> JSONResponse:
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.public_message})
+
+    # Middleware added later wraps the ones added earlier, so the access log (below)
+    # is outermost and also sees a 500 produced by a failed audit write.
+    app.middleware("http")(audit_middleware)
 
     @app.middleware("http")
     async def _access_log(

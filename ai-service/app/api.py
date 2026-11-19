@@ -11,11 +11,13 @@ from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFi
 from fastapi.responses import JSONResponse
 
 from . import repository
+from .audit import AuditEvent, audited
 from .chat import AnswerGenerationError, answer_question
 from .errors import ConflictError, NotFoundError, UpstreamError
 from .fhir import lab_report_to_bundle
 from .ingestion import ingest_document
 from .models import LabReport
+from .phi import redact
 from .retrieval import hybrid_search
 from .schemas import (
     ChatRequest,
@@ -64,18 +66,25 @@ def upload_document(
     services: ServicesDep,
     response: Response,
     file: Annotated[UploadFile, File(description="PDF, PNG or JPEG")],
+    audit: Annotated[AuditEvent, audited("document.upload")],
 ) -> UploadResponse:
     # Read at most limit+1 bytes so an oversized upload is rejected without
     # buffering the whole thing.
     data = file.file.read(services.settings.max_upload_bytes + 1)
     result = ingest_document(services, filename=file.filename, data=data)
+    audit.resource = f"document:{result.document_id}"
     if result.duplicate:
         response.status_code = 200
     detail = _load_detail(services, result.document_id)
     return UploadResponse(**detail.model_dump(), duplicate=result.duplicate)
 
 
-@router.get("/documents", response_model=list[DocumentSummary], tags=["documents"])
+@router.get(
+    "/documents",
+    response_model=list[DocumentSummary],
+    tags=["documents"],
+    dependencies=[audited("document.list", resource="documents")],
+)
 def list_documents(
     services: ServicesDep,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
@@ -86,7 +95,12 @@ def list_documents(
     return [DocumentSummary(**_summary_fields(row)) for row in rows]
 
 
-@router.get("/documents/{document_id}", response_model=DocumentDetail, tags=["documents"])
+@router.get(
+    "/documents/{document_id}",
+    response_model=DocumentDetail,
+    tags=["documents"],
+    dependencies=[audited("document.view", resource="document:{document_id}")],
+)
 def get_document(document_id: UUID, services: ServicesDep) -> DocumentDetail:
     return _load_detail(services, document_id)
 
@@ -96,6 +110,7 @@ def get_document(document_id: UUID, services: ServicesDep) -> DocumentDetail:
     tags=["documents"],
     summary="Export extracted lab results as a FHIR R4 Bundle of Observations",
     responses={200: {"content": {"application/fhir+json": {}}}},
+    dependencies=[audited("fhir.export", resource="document:{document_id}")],
 )
 def export_fhir(document_id: UUID, services: ServicesDep) -> JSONResponse:
     detail = _load_detail(services, document_id)
@@ -105,7 +120,12 @@ def export_fhir(document_id: UUID, services: ServicesDep) -> JSONResponse:
     return JSONResponse(content=bundle, media_type="application/fhir+json")
 
 
-@router.delete("/documents/{document_id}", status_code=204, tags=["documents"])
+@router.delete(
+    "/documents/{document_id}",
+    status_code=204,
+    tags=["documents"],
+    dependencies=[audited("document.delete", resource="document:{document_id}")],
+)
 def delete_document(document_id: UUID, services: ServicesDep) -> Response:
     with services.pool.connection() as conn:
         deleted = repository.delete_document(conn, document_id)
@@ -115,13 +135,22 @@ def delete_document(document_id: UUID, services: ServicesDep) -> Response:
 
 
 @router.post("/chat", response_model=ChatResponse, tags=["chat"])
-def chat(body: ChatRequest, services: ServicesDep) -> ChatResponse:
+def chat(
+    body: ChatRequest,
+    services: ServicesDep,
+    audit: Annotated[AuditEvent, audited("chat.query")],
+) -> ChatResponse:
     settings = services.settings
+    ids = body.document_ids or []
+    # Which documents were queried, never the question text (it may contain PHI).
+    audit.resource = "documents:" + (",".join(str(i) for i in ids) or "all")
+    # Users can type identifiers into questions; minimise before the LLM sees them.
+    question = redact(body.question) if settings.phi_redaction_enabled else body.question
     try:
         chunks = hybrid_search(
             services.pool,
             services.llm,
-            question=body.question,
+            question=question,
             document_ids=body.document_ids,
             embedding_model=settings.embedding_model,
             embedding_dimensions=settings.embedding_dimensions,
@@ -130,7 +159,7 @@ def chat(body: ChatRequest, services: ServicesDep) -> ChatResponse:
             rrf_k=settings.rrf_k,
         )
         response = answer_question(
-            services.llm, model=settings.chat_model, question=body.question, chunks=chunks
+            services.llm, model=settings.chat_model, question=question, chunks=chunks
         )
     except openai.OpenAIError as exc:
         raise UpstreamError() from exc

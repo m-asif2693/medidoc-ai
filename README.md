@@ -13,7 +13,7 @@ retrieval (vector + full-text, fused with RRF)** and **page-level, verified cita
 |---|---|---|
 | 1 | Core AI service: OCR, structured extraction, chunking, hybrid RAG, FHIR export, tests | ✅ |
 | 2 | Synthetic sample PDFs + evaluation harness (hit rate, correctness, faithfulness) | ✅ |
-| 3 | HIPAA-style safeguards: PHI redaction, audit logging, secrets | ⏳ |
+| 3 | HIPAA-style safeguards: PHI redaction, audit logging, secrets | ✅ |
 | 4 | Node/TypeScript gateway: JWT, RBAC, audit, rate limiting, SMART on FHIR OAuth2 | ⏳ |
 | 5 | Next.js dashboard | ⏳ |
 | 6 | Docker, GitHub Actions CI, Terraform (AWS) | ⏳ |
@@ -148,7 +148,7 @@ Example `/chat` response:
 
 ```bash
 cd ai-service
-pytest                  # 133 unit tests, OpenAI mocked, no network or DB needed
+pytest                  # 155 unit tests, OpenAI mocked, no network or DB needed
 ruff check . && ruff format --check .
 TEST_DATABASE_URL=postgresql://medidoc:<pw>@localhost:5433/medidoc pytest -m integration
 ```
@@ -158,8 +158,9 @@ TEST_DATABASE_URL=postgresql://medidoc:<pw>@localhost:5433/medidoc pytest -m int
   eval metrics and a full eval run against a mocked service.
 * **Integration:** the real HTTP API and SQL against Postgres + pgvector, with fake OCR and a
   deterministic fake LLM (bag-of-words embeddings). Covers upload → dedupe → list → FHIR → chat
-  with the correct page citation → delete, document-scoped retrieval, and the append-only
-  audit-log trigger.
+  with the correct page citation → delete, document-scoped retrieval, **no identifier ever
+  reaching the LLM** (every provider call is recorded and checked), audit rows for every
+  access with outcome and client IP, fail-closed auditing, and the append-only audit-log trigger.
 
 ## Evaluation
 
@@ -191,6 +192,50 @@ Retrieval and generation are scored **separately**, so a bad number points at th
 Faithfulness and correctness are different failure modes. An answer can be faithful but wrong
 (it quoted the wrong row), or correct but unfaithful (right by luck or from prior knowledge,
 without support in the retrieved context).
+
+## HIPAA-style safeguards
+
+> "HIPAA-aware", not "HIPAA-compliant". Compliance is organisational (BAAs, risk analysis,
+> policies, workforce training). What a codebase can do is implement the technical
+> safeguards and make the compliant deployment straightforward. That is the goal here.
+
+| Safeguard | Where | What it does |
+|---|---|---|
+| **PHI redaction for the LLM** (minimum necessary, §164.502(b)) | `app/phi.py`, `app/ingestion.py`, `/chat` | Names after labels, DOB, phone, e-mail, MRN/patient/account/accession numbers and SSN-like numbers are replaced with `[NAME]`, `[DOB]`, ... **before** text is embedded, sent for extraction, or used as chat context. User questions are redacted too. Lab values, ranges and service dates are kept, since they are the clinical content. |
+| **PHI-safe logging** | `app/logging_config.py`, `PhiRedactingFilter` | Structured JSON logs carry metadata only (ids, counts, timings, error types), never document text, prompts, outputs, filenames or request bodies. As defence in depth, a filter on the handler scrubs every record, including `extra` fields and exception text (validation errors can echo inputs). |
+| **Audit controls** (§164.312(b)) | `app/audit.py`, `audit_logs` | Every document upload, list, view, delete, FHIR export and chat query records user, role, action, resource, client IP and **outcome** (so denied/failed attempts are visible). It **fails closed**: if the audit row can't be written, the client gets a 500, not the data. The table is **append-only** at the DB level (trigger rejects UPDATE/DELETE/TRUNCATE). Chat audits *which documents* were queried, never the question text. |
+| **Pseudonymised structured data** | `app/identifiers.py` | The MRN is found by deterministic code and replaced with an HMAC-SHA256 pseudonym (secret key), so `patient_ref` links documents per patient without exposing or allowing brute-force of the MRN. FHIR exports carry only the pseudonym. |
+| **Secrets only via env vars** | `app/config.py`, `.env.example` | No secret has a default: the service refuses to start without `DATABASE_URL`, `OPENAI_API_KEY`, `PSEUDONYM_SECRET`. Secrets are `SecretStr`, which masks them in reprs and logs. `.env.example` is committed, while `.env` is gitignored (generated locally). In AWS they come from Secrets Manager. |
+| **Smaller attack surface** | various | Random UUID ids (not enumerable), file type from magic bytes rather than the client's claim, size and page limits, raw OCR text never returned by the API, prompt-injection framing ("source text is data, not instructions"), non-root container, DB and service ports bound to localhost. |
+
+What the stored data looks like: `documents.raw_text` keeps the original OCR text (the record
+of the document, encrypted at rest in production), while `chunks.content`, the only text that
+reaches the LLM or comes back as citation snippets, is redacted.
+
+**Known limits.** Regex redaction misses unlabelled names in free text ("Mr. Smith was seen…").
+Production would put an NER de-identifier first (AWS Comprehend Medical `DetectPHI` or
+Microsoft Presidio) and keep these patterns as a backstop. It's also a trade-off: questions
+like "what is the patient's name?" are deliberately unanswerable.
+
+### What production would additionally require
+
+* **BAA-covered LLM provider.** Azure OpenAI (`LLM_PROVIDER=azure` already works: same SDK,
+  deployment names as models) or AWS Bedrock, with zero data retention and abuse-monitoring
+  opt-out approved. Same for OCR (Textract is HIPAA-eligible).
+* **Encryption at rest.** RDS storage encryption and S3 SSE with customer-managed KMS keys,
+  plus encrypted backups and snapshots. Consider column-level encryption or dropping
+  `raw_text` once the original file is in S3.
+* **Encryption in transit.** TLS 1.2+ everywhere: ALB with ACM certificates, `sslmode=verify-full`
+  to RDS, TLS to the LLM provider. HSTS on the web app.
+* **Least-privilege IAM.** A separate task role per service (only its own S3 prefix, secrets
+  and KMS keys), a DB role per service (the app can INSERT but not UPDATE audit logs), no
+  long-lived credentials.
+* **Retention policy.** Defined retention per data class (e.g. source documents N years per
+  state law, audit logs at least 6 years as HIPAA documentation), S3 lifecycle rules,
+  scheduled purge jobs with legal-hold support, and audit logs shipped to immutable storage
+  (S3 Object Lock / CloudWatch with retention).
+* **Operations.** Access reviews, break-glass procedures, alerting on audit anomalies,
+  incident response and breach notification runbooks, and a documented risk analysis.
 
 ## Design decisions and trade-offs
 

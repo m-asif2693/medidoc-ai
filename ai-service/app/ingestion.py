@@ -11,6 +11,7 @@ import hashlib
 import logging
 import re
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from uuid import UUID
@@ -32,6 +33,7 @@ from .extraction import ExtractionError, extract_lab_report
 from .identifiers import find_patient_identifier, pseudonymize
 from .models import LabReport
 from .ocr import OcrError, OcrUnavailableError, sniff_media_type
+from .phi import redact_with_stats
 from .services import Services
 
 logger = logging.getLogger(__name__)
@@ -85,9 +87,15 @@ def ingest_document(services: Services, *, filename: str | None, data: bytes) ->
         raise UnreadableDocumentError("No text could be recognised in the document.")
     ocr_ms = round((time.perf_counter() - started) * 1000)
 
-    # 2. Chunk (page-aware) and derive the pseudonymous patient reference locally.
+    # 2. PHI minimisation: everything downstream that reaches the LLM provider
+    #    (embeddings, extraction) or is served back as context/snippets is built from
+    #    the redacted text. raw_text keeps the original as the record of the document.
+    redacted_pages, phi_counts = _redact_pages(pages, enabled=settings.phi_redaction_enabled)
+
+    # 3. Chunk (page-aware) and derive the pseudonymous patient reference locally,
+    #    from the unredacted text, so the MRN never leaves the service.
     chunks = chunk_pages(
-        pages,
+        redacted_pages,
         services.tokenizer,
         max_tokens=settings.chunk_max_tokens,
         overlap_tokens=settings.chunk_overlap_tokens,
@@ -100,7 +108,7 @@ def ingest_document(services: Services, *, filename: str | None, data: bytes) ->
         else None
     )
 
-    # 3. Embedding and extraction are independent network-bound calls: run them
+    # 4. Embedding and extraction are independent network-bound calls: run them
     #    concurrently. Embedding failure is fatal (no chunks = no search); extraction
     #    failure is recorded on the document but does not block ingestion.
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="ingest") as executor:
@@ -112,7 +120,7 @@ def ingest_document(services: Services, *, filename: str | None, data: bytes) ->
             dimensions=settings.embedding_dimensions,
             batch_size=settings.embedding_batch_size,
         )
-        extraction_future = executor.submit(_extract, services, pages, patient_ref)
+        extraction_future = executor.submit(_extract, services, redacted_pages, patient_ref)
         try:
             embeddings = embeddings_future.result()
         except (openai.OpenAIError, EmbeddingError) as exc:
@@ -120,7 +128,7 @@ def ingest_document(services: Services, *, filename: str | None, data: bytes) ->
             raise UpstreamError() from exc
         report, extraction_error = extraction_future.result()
 
-    # 4. One transaction for the document and all of its chunks.
+    # 5. One transaction for the document and all of its chunks.
     try:
         with services.pool.connection() as conn:
             document_id = repository.insert_document(
@@ -152,6 +160,7 @@ def ingest_document(services: Services, *, filename: str | None, data: bytes) ->
             "chunks": len(chunks),
             "lab_results": len(report.tests) if report else 0,
             "extraction_ok": report is not None,
+            "phi_redactions": dict(phi_counts),  # counts by type only, never values
             "ocr_ms": ocr_ms,
             "total_ms": round((time.perf_counter() - started) * 1000),
         },
@@ -159,10 +168,25 @@ def ingest_document(services: Services, *, filename: str | None, data: bytes) ->
     return IngestResult(document_id, duplicate=False)
 
 
+def _redact_pages(pages: list[PageText], *, enabled: bool) -> tuple[list[PageText], Counter[str]]:
+    total: Counter[str] = Counter()
+    if not enabled:
+        return pages, total
+    redacted = []
+    for page in pages:
+        text, counts = redact_with_stats(page.text)
+        total.update(counts)
+        redacted.append(PageText(page=page.page, text=text))
+    return redacted, total
+
+
 def _extract(
     services: Services, pages: list[PageText], patient_ref: str | None
 ) -> tuple[LabReport | None, str | None]:
-    """Never raises for expected failures: returns (report, None) or (None, reason)."""
+    """Never raises for expected failures: returns (report, None) or (None, reason).
+
+    `pages` is the redacted text: the extraction model never sees identifiers.
+    """
     settings = services.settings
     # Page markers help the model keep multi-page tables straight.
     text = "\n\n".join(f"[Page {p.page}]\n{p.text.strip()}" for p in pages)

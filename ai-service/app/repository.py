@@ -215,3 +215,27 @@ def fulltext_search(
 
 def ping(conn: Connection) -> bool:
     return conn.execute("SELECT 1").fetchone() == (1,)
+
+
+# ---------------------------------------------------------------------------
+# audit
+# ---------------------------------------------------------------------------
+
+
+def insert_audit_log(
+    conn: Connection,
+    *,
+    user_id: str,
+    role: str,
+    action: str,
+    resource: str | None,
+    ip: str | None,
+    status_code: int | None,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO audit_logs (user_id, role, action, resource, ip, status_code)
+        VALUES (%s, %s, %s, %s, %s::inet, %s)
+        """,
+        (user_id, role, action, resource, ip, status_code),
+    )

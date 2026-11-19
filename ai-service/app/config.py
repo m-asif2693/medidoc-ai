@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     openai_max_retries: int = 3
     # Upper bound on document text sent for extraction (gpt-4o-mini has a 128k context).
     extraction_max_chars: int = 60_000
+    # Redact direct identifiers from everything sent to the LLM (embeddings, extraction,
+    # chat). Only disable for a use case that truly needs identifiers AND a provider
+    # covered by a BAA.
+    phi_redaction_enabled: bool = True
 
     # --- OCR ----------------------------------------------------------------
     ocr_provider: Literal["tesseract", "textract"] = "tesseract"
