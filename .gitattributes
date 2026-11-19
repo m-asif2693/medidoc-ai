@@ -1,0 +1,8 @@
+# Normalise line endings: LF in the repo and in working trees, so shell scripts and
+# Dockerfiles behave the same on Windows checkouts and Linux containers/CI.
+* text=auto eol=lf
+
+*.pdf binary
+*.png binary
+*.jpg binary
+*.jpeg binary

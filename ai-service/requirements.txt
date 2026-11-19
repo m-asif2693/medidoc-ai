@@ -1,0 +1,15 @@
+# Pinned for reproducible builds; resolved for CPython 3.11 (the Docker base image).
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+pydantic==2.14.3
+pydantic-settings==2.16.3
+python-multipart==0.0.34
+psycopg[binary,pool]==3.3.9
+psycopg-pool==3.3.3
+pgvector==0.5.1
+numpy==2.4.6
+openai==3.55.1
+tiktoken==0.14.0
+pytesseract==0.3.13
+pdf2image==1.17.0
+pillow==13.0.0

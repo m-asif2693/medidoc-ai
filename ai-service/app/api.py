@@ -1,0 +1,164 @@
+"""HTTP routes. Endpoints are sync `def`: FastAPI runs them in its threadpool, which
+suits the blocking work here (OCR is CPU-bound; psycopg/OpenAI calls are sync)."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+from uuid import UUID
+
+import openai
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
+from fastapi.responses import JSONResponse
+
+from . import repository
+from .chat import AnswerGenerationError, answer_question
+from .errors import ConflictError, NotFoundError, UpstreamError
+from .fhir import lab_report_to_bundle
+from .ingestion import ingest_document
+from .models import LabReport
+from .retrieval import hybrid_search
+from .schemas import (
+    ChatRequest,
+    ChatResponse,
+    DocumentDetail,
+    DocumentSummary,
+    HealthResponse,
+    UploadResponse,
+)
+from .services import Services
+
+router = APIRouter()
+
+
+def get_services(request: Request) -> Services:
+    return request.app.state.services
+
+
+ServicesDep = Annotated[Services, Depends(get_services)]
+
+
+@router.get("/health", response_model=HealthResponse, tags=["ops"])
+def health(services: ServicesDep, response: Response) -> HealthResponse:
+    try:
+        with services.pool.connection(timeout=2) as conn:
+            db_ok = repository.ping(conn)
+    except Exception:
+        db_ok = False
+    if not db_ok:
+        response.status_code = 503
+    return HealthResponse(
+        status="ok" if db_ok else "degraded", database="ok" if db_ok else "unavailable"
+    )
+
+
+@router.post(
+    "/documents",
+    response_model=UploadResponse,
+    status_code=201,
+    tags=["documents"],
+    summary="Upload a PDF/PNG/JPEG: OCR, extract lab results, index for chat",
+    responses={200: {"description": "Duplicate: this exact file was already ingested"}},
+)
+def upload_document(
+    services: ServicesDep,
+    response: Response,
+    file: Annotated[UploadFile, File(description="PDF, PNG or JPEG")],
+) -> UploadResponse:
+    # Read at most limit+1 bytes so an oversized upload is rejected without
+    # buffering the whole thing.
+    data = file.file.read(services.settings.max_upload_bytes + 1)
+    result = ingest_document(services, filename=file.filename, data=data)
+    if result.duplicate:
+        response.status_code = 200
+    detail = _load_detail(services, result.document_id)
+    return UploadResponse(**detail.model_dump(), duplicate=result.duplicate)
+
+
+@router.get("/documents", response_model=list[DocumentSummary], tags=["documents"])
+def list_documents(
+    services: ServicesDep,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[DocumentSummary]:
+    with services.pool.connection() as conn:
+        rows = repository.list_documents(conn, limit=limit, offset=offset)
+    return [DocumentSummary(**_summary_fields(row)) for row in rows]
+
+
+@router.get("/documents/{document_id}", response_model=DocumentDetail, tags=["documents"])
+def get_document(document_id: UUID, services: ServicesDep) -> DocumentDetail:
+    return _load_detail(services, document_id)
+
+
+@router.get(
+    "/documents/{document_id}/fhir",
+    tags=["documents"],
+    summary="Export extracted lab results as a FHIR R4 Bundle of Observations",
+    responses={200: {"content": {"application/fhir+json": {}}}},
+)
+def export_fhir(document_id: UUID, services: ServicesDep) -> JSONResponse:
+    detail = _load_detail(services, document_id)
+    if detail.extracted is None:
+        raise ConflictError("No structured lab data for this document (extraction failed).")
+    bundle = lab_report_to_bundle(detail.extracted, document_id=document_id)
+    return JSONResponse(content=bundle, media_type="application/fhir+json")
+
+
+@router.delete("/documents/{document_id}", status_code=204, tags=["documents"])
+def delete_document(document_id: UUID, services: ServicesDep) -> Response:
+    with services.pool.connection() as conn:
+        deleted = repository.delete_document(conn, document_id)
+    if not deleted:
+        raise NotFoundError("Document not found.")
+    return Response(status_code=204)
+
+
+@router.post("/chat", response_model=ChatResponse, tags=["chat"])
+def chat(body: ChatRequest, services: ServicesDep) -> ChatResponse:
+    settings = services.settings
+    try:
+        chunks = hybrid_search(
+            services.pool,
+            services.llm,
+            question=body.question,
+            document_ids=body.document_ids,
+            embedding_model=settings.embedding_model,
+            embedding_dimensions=settings.embedding_dimensions,
+            candidates=settings.retrieval_candidates,
+            limit=settings.retrieval_context_chunks,
+            rrf_k=settings.rrf_k,
+        )
+        return answer_question(
+            services.llm, model=settings.chat_model, question=body.question, chunks=chunks
+        )
+    except openai.OpenAIError as exc:
+        raise UpstreamError() from exc
+    except AnswerGenerationError as exc:
+        raise UpstreamError("The AI provider returned an invalid answer. Please retry.") from exc
+
+
+def _summary_fields(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "filename": row["filename"],
+        "content_type": row["content_type"],
+        "page_count": row["page_count"],
+        "created_at": row["created_at"],
+        "extraction_status": "succeeded" if row["has_extraction"] else "failed",
+        "test_count": row["test_count"],
+    }
+
+
+def _load_detail(services: Services, document_id: UUID) -> DocumentDetail:
+    with services.pool.connection() as conn:
+        row = repository.get_document(conn, document_id)
+    if row is None:
+        raise NotFoundError("Document not found.")
+    extracted = row["extracted"]
+    return DocumentDetail(
+        **_summary_fields(row),
+        chunk_count=row["chunk_count"],
+        ocr_provider=row["ocr_provider"],
+        extracted=LabReport.model_validate(extracted) if extracted is not None else None,
+        extraction_error=row["extraction_error"],
+    )
