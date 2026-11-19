@@ -41,6 +41,12 @@ export function createApp(deps: Deps): Express {
   app.use(express.json({ limit: '100kb' })); // multipart uploads are streamed, not parsed
 
   // --- public -------------------------------------------------------------------
+  // Liveness (load balancer): no downstream checks, so an AI-service outage doesn't
+  // take every gateway task out of the target group.
+  app.get('/livez', (_req, res) => {
+    res.json({ status: 'ok' });
+  });
+  // Readiness/diagnostics: includes the AI service.
   app.get('/health', async (_req, res) => {
     const aiOk = await deps.ai.health();
     res.status(aiOk ? 200 : 503).json({ status: aiOk ? 'ok' : 'degraded', aiService: aiOk ? 'ok' : 'unavailable' });

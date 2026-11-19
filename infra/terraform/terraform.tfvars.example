@@ -1,0 +1,13 @@
+# Copy to terraform.tfvars (gitignored) and adjust. Plan only: this repo never applies.
+region          = "us-east-1"
+environment     = "prod"
+app_hostname    = "app.medidoc.example.com"
+api_hostname    = "api.medidoc.example.com"
+certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+image_tag       = "v0.1.0"
+
+# Real PHI requires a BAA-covered model endpoint.
+llm_provider          = "azure"
+azure_openai_endpoint = "https://<your-resource>.openai.azure.com"
+chat_model            = "gpt-4o-mini"
+embedding_model       = "text-embedding-3-small"

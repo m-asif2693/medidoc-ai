@@ -1,4 +1,11 @@
+# MediDoc local stack: Postgres + pgvector, AI service, gateway, web.
+#   cp .env.example .env   (set OPENAI_API_KEY + secrets)
+#   docker compose up --build
+# Each service receives only the variables it needs (least privilege for secrets).
+# Ports are bound to 127.0.0.1 only.
 name: medidoc
+
+x-db-url: &db-url "postgresql://${POSTGRES_USER:-medidoc}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-medidoc}"
 
 services:
   db:
@@ -8,7 +15,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (copy .env.example)}
       POSTGRES_DB: ${POSTGRES_DB:-medidoc}
     ports:
-      # Localhost only. 5433 avoids clashing with a locally installed Postgres.
+      # 5433 avoids clashing with a locally installed Postgres.
       - "127.0.0.1:${DB_HOST_PORT:-5433}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -22,11 +29,18 @@ services:
 
   ai-service:
     build: ./ai-service
-    env_file: .env
     environment:
-      # Overrides the host-oriented DATABASE_URL from .env.
-      DATABASE_URL: postgresql://${POSTGRES_USER:-medidoc}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-medidoc}
+      DATABASE_URL: *db-url
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in .env}
+      PSEUDONYM_SECRET: ${PSEUDONYM_SECRET:?Set PSEUDONYM_SECRET in .env}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?Set INTERNAL_API_TOKEN in .env}
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      CHAT_MODEL: ${CHAT_MODEL:-gpt-4o-mini}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
+      # Exposed on localhost for Swagger (/docs) and the eval harness. In AWS the
+      # service has no public route: only the gateway's security group can reach it.
       - "127.0.0.1:8000:8000"
     depends_on:
       db:
@@ -41,6 +55,60 @@ services:
       timeout: 5s
       retries: 12
       start_period: 20s
+
+  gateway:
+    build: ./gateway
+    environment:
+      PORT: "4000"
+      DATABASE_URL: *db-url
+      AI_SERVICE_URL: http://ai-service:8000
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?Set INTERNAL_API_TOKEN in .env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      DEMO_CLINICIAN_PASSWORD: ${DEMO_CLINICIAN_PASSWORD:?Set DEMO_CLINICIAN_PASSWORD in .env}
+      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:?Set DEMO_ADMIN_PASSWORD in .env}
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
+      SMART_REDIRECT_URI: ${SMART_REDIRECT_URI:-http://localhost:4000/fhir/callback}
+      SMART_APP_REDIRECT: ${SMART_APP_REDIRECT:-http://localhost:3000/ehr}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - "127.0.0.1:4000:4000"
+    depends_on:
+      db:
+        condition: service_healthy
+      ai-service:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://localhost:4000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  web:
+    build:
+      context: ./web
+      args:
+        # The browser (on the host) reaches the gateway via its published port.
+        NEXT_PUBLIC_GATEWAY_URL: ${NEXT_PUBLIC_GATEWAY_URL:-http://localhost:4000}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://localhost:3000/login').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
 
 volumes:
   pgdata:

@@ -16,7 +16,37 @@ retrieval (vector + full-text, fused with RRF)** and **page-level, verified cita
 | 3 | HIPAA-style safeguards: PHI redaction, audit logging, secrets | ✅ |
 | 4 | Node/TypeScript gateway: JWT, RBAC, audit, rate limiting, SMART on FHIR OAuth2 | ✅ |
 | 5 | Next.js dashboard | ✅ |
-| 6 | Docker, GitHub Actions CI, Terraform (AWS) | ⏳ |
+| 6 | Docker, GitHub Actions CI, Terraform (AWS) | ✅ |
+
+### How each part maps to the role
+
+| Skill | Where | Highlights |
+|---|---|---|
+| **LLM / RAG** | [`retrieval.py`](ai-service/app/retrieval.py), [`chat.py`](ai-service/app/chat.py), [`repository.py`](ai-service/app/repository.py) | Hybrid pgvector HNSW + Postgres FTS fused with RRF; grounded answers; citations verified against the source; "no citation, no answer" |
+| **Structured outputs** | [`llm.py`](ai-service/app/llm.py), [`extraction.py`](ai-service/app/extraction.py), [`models.py`](ai-service/app/models.py) | Strict JSON Schema generated from Pydantic; semantic validators; one retry with the validation errors fed back |
+| **Evaluation** | [`eval/`](ai-service/eval) | Golden set; retrieval hit@k/MRR scored separately from generation; LLM-as-judge correctness + claim-level faithfulness; abstention; CI gate |
+| **OCR / document AI** | [`ocr/`](ai-service/app/ocr), [`chunking.py`](ai-service/app/chunking.py) | `OcrProvider` interface (Tesseract, Textract); page-preserving pipeline; table-aware chunking |
+| **FastAPI / Python** | [`ai-service/app`](ai-service/app) | DI container, typed schemas, error mapping, threadpool for blocking work, a single transaction per ingest |
+| **Node / TypeScript** | [`gateway/src`](gateway/src) | Express 5; JWT (jose); RBAC; zod validation; rate limits; streaming proxy |
+| **Next.js** | [`web/`](web) | App Router dashboard: upload with progress, lab table, FHIR viewer, chat with citations, audit log |
+| **OAuth 2.0** | [`gateway/src/smart.ts`](gateway/src/smart.ts) | SMART on FHIR authorization code + PKCE, single-use state, backend-for-frontend token handling |
+| **FHIR / LOINC** | [`fhir.py`](ai-service/app/fhir.py), [`loinc.py`](ai-service/app/loinc.py) | R4 Bundle of Observations: LOINC coding, UCUM `valueQuantity`, referenceRange, interpretation; conditional creates to an EHR |
+| **HIPAA** | [`phi.py`](ai-service/app/phi.py), [`audit.py`](ai-service/app/audit.py), [`identifiers.py`](ai-service/app/identifiers.py) | PHI redaction before the LLM and in logs; append-only, fail-closed audit trail; HMAC pseudonyms; secrets from env only |
+| **Docker** | [`docker-compose.yml`](docker-compose.yml), `*/Dockerfile` | 4 services with health checks; non-root, multi-stage images; least-privilege env per service |
+| **CI/CD** | [`.github/workflows`](.github/workflows) | ruff + pytest against a real pgvector service container; Node lint/typecheck/test/build; Terraform validate; image builds; manual eval workflow |
+| **Terraform** | [`infra/terraform`](infra/terraform) | VPC with isolated data tier, encrypted RDS, KMS S3, ECS Fargate behind an ALB, Secrets Manager, CloudWatch |
+
+### Repository layout
+
+```
+ai-service/   FastAPI: OCR, extraction, chunking, hybrid RAG, FHIR, PHI redaction, audit; eval/ harness
+gateway/      Node 20 + TS + Express: JWT auth, RBAC, audit, rate limiting, proxy, SMART on FHIR
+web/          Next.js 16 dashboard (talks only to the gateway)
+db/init.sql   schema: documents, chunks (HNSW + GIN), append-only audit_logs
+infra/        Terraform for AWS (validated in CI, never applied)
+sample-data/  3 synthetic multi-page reports + their generator
+.github/      CI (all components) and the manual eval workflow
+```
 
 ---
 
@@ -79,32 +109,40 @@ flowchart LR
 Requires Docker Desktop and an OpenAI API key.
 
 ```bash
-cp .env.example .env          # then set OPENAI_API_KEY, POSTGRES_PASSWORD, PSEUDONYM_SECRET
-docker compose up --build     # Postgres 16 + pgvector, and the AI service (with Tesseract/poppler)
+cp .env.example .env          # set OPENAI_API_KEY and replace the placeholder secrets
+docker compose up --build     # db, ai-service, gateway, web (all with health checks)
 ```
 
-Open **http://localhost:8000/docs** (Swagger UI):
+| URL | What |
+|---|---|
+| http://localhost:3000 | **Web dashboard.** Sign in as `clinician@medidoc.test` or `admin@medidoc.test` (passwords in `.env`) |
+| http://localhost:4000 | Gateway API (JWT) |
+| http://localhost:8000/docs | AI service Swagger. Click **Authorize** and paste `INTERNAL_API_TOKEN` from `.env` |
 
-1. `POST /documents`: upload `sample-data/sample-01-cbc-cmp.pdf`. The response contains the
-   extracted lab results with LOINC codes.
-2. `POST /chat` with `{"question": "What was the hemoglobin value?"}`. Expected: *11.2 g/dL,
-   flagged low (reference 12.0-16.0)*, with a citation to `sample-01-cbc-cmp.pdf`, page 1.
-3. `GET /documents/{id}/fhir`: the same results as a FHIR R4 Bundle of Observations.
+**Demo script**
 
-Or with curl:
+1. Sign in as the clinician. On **Documents**, drag in `sample-data/sample-01-cbc-cmp.pdf`.
+2. Open it. You'll see the lab results table (Hemoglobin 11.2 **L**, WBC 11.8 **H**…) with LOINC
+   codes. Click **View FHIR JSON**.
+3. Ask *"What was the hemoglobin value?"*. Expected: **11.2 g/dL, flagged low (reference
+   12.0–16.0)**, citing `sample-01-cbc-cmp.pdf · p. 1`. Click the citation to see the
+   verified quote.
+4. Ask *"What was the vitamin D level?"*. Expected: *not found*, with no citations and no
+   hallucination.
+5. Sign in as the admin and open **Audit log**. You'll see every login, upload, view, FHIR
+   export and question, plus the clinician's earlier denied attempts if you tried `/audit-logs`.
+
+Directly against the AI service (bypassing the gateway):
 
 ```bash
-curl -F "file=@sample-data/sample-01-cbc-cmp.pdf" http://localhost:8000/documents
-curl -H "Content-Type: application/json" \
+source .env   # or set INTERNAL_API_TOKEN by hand
+curl -H "X-Internal-Token: $INTERNAL_API_TOKEN" -F "file=@sample-data/sample-01-cbc-cmp.pdf" http://localhost:8000/documents
+curl -H "X-Internal-Token: $INTERNAL_API_TOKEN" -H "Content-Type: application/json" \
      -d '{"question": "What was the hemoglobin value?"}' http://localhost:8000/chat
 ```
 
 `db/init.sql` runs only when the database volume is first created. After schema changes, run
 `docker compose down -v`.
-
-In `/docs`, click **Authorize** and paste `INTERNAL_API_TOKEN` from `.env`. The AI service only
-accepts calls carrying the gateway's internal token. In the full stack, clients go through the
-gateway on `:4000` instead (see below).
 
 ### Running the AI service on the host (hot reload)
 
@@ -148,23 +186,28 @@ Example `/chat` response:
 }
 ```
 
-## Tests
+## Tests and verification
 
 ```bash
-cd ai-service
-pytest                  # 155 unit tests, OpenAI mocked, no network or DB needed
-ruff check . && ruff format --check .
-TEST_DATABASE_URL=postgresql://medidoc:<pw>@localhost:5433/medidoc pytest -m integration
+cd ai-service && pytest           # 155 unit tests (OpenAI mocked) + 8 integration tests if TEST_DATABASE_URL is set
+cd gateway && npm test            # 41 tests (vitest + supertest)
+cd web && npm run lint && npm run typecheck && npm run build
+cd infra/terraform && terraform init -backend=false && terraform validate
 ```
 
-* **Unit:** chunker, LOINC mapping, FHIR conversion, reference-range parsing, RRF, strict-schema
-  generation, extraction retry loop (mocked OpenAI), citation verification (mocked OpenAI),
-  eval metrics and a full eval run against a mocked service.
-* **Integration:** the real HTTP API and SQL against Postgres + pgvector, with fake OCR and a
-  deterministic fake LLM (bag-of-words embeddings). Covers upload → dedupe → list → FHIR → chat
-  with the correct page citation → delete, document-scoped retrieval, **no identifier ever
-  reaching the LLM** (every provider call is recorded and checked), audit rows for every
-  access with outcome and client IP, fail-closed auditing, and the append-only audit-log trigger.
+| Layer | How it is verified |
+|---|---|
+| AI service logic | 155 unit tests: chunking, LOINC, FHIR, RRF, strict schemas, extraction retry, citation checks, PHI redaction, eval metrics |
+| AI service + SQL | 8 integration tests on real PostgreSQL + pgvector: HNSW, FTS, RRF, transactions, audit trigger, internal token, no PHI to the LLM. CI runs them against `pgvector/pgvector:pg16`. |
+| Gateway | 41 tests: auth (forged, expired and `alg:none` tokens), rate limits, RBAC matrix, streaming proxy, validation, CORS/helmet, PKCE RFC vector, the full SMART flow against a mocked EHR |
+| Full stack | Built gateway → AI service → Postgres/pgvector, end to end: login, multipart upload, list, detail, FHIR, chat with page citation, RBAC denial, merged audit trail, CORS preflight, all web pages served |
+| Infrastructure | `terraform fmt -check` + `validate` (0 errors, 0 warnings); compose and workflow YAML parsed |
+
+**Not verified on the build machine:** real Tesseract OCR and real OpenAI calls. The machine
+had neither Docker nor an API key, so the end-to-end checks used the PDF text layer in place of
+OCR, a deterministic stand-in LLM, and PGlite (Postgres 18 + pgvector in WASM) instead of the
+PG16 container. With Docker and a key, `docker compose up` plus `python -m eval.run` covers the
+real path. The `Eval` GitHub workflow does the same in CI.
 
 ## Evaluation
 
@@ -471,9 +514,59 @@ numbers that were never provided are dropped. Each quote is checked to appear ve
 cited chunk (`quote_verified`). If no valid citation survives, the service answers "not found"
 rather than return an unsupported answer: **no citation, no answer.**
 
+## DevOps
+
+* **Docker.** One Dockerfile per service: multi-stage, non-root, dependency layers cached. The
+  AI service image bundles Tesseract, poppler and the tokenizer, so it needs no internet at
+  runtime. Next.js uses standalone output. `docker-compose.yml` runs all four services with
+  health checks and `depends_on: service_healthy`. Each container gets **only its own
+  secrets** (the gateway never sees the OpenAI key), and ports are bound to 127.0.0.1.
+* **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), on every push and PR:
+  * ruff, plus pytest including the integration suite against a real `pgvector/pgvector:pg16`
+    service container
+  * gateway lint, typecheck, test and build
+  * web lint, typecheck and build
+  * `terraform fmt -check` and `validate`
+  * `docker compose config` and a build of all images.
+
+  [`eval.yml`](.github/workflows/eval.yml) runs the golden-set eval against the real stack on
+  demand, and fails below a correctness threshold.
+* **Terraform** ([`infra/terraform`](infra/terraform/README.md)): VPC with public, app and
+  isolated data tiers, RDS PostgreSQL 16 (encrypted, private, TLS enforced, Multi-AZ), S3 (KMS,
+  public access blocked, versioning, TLS-only, retention lifecycle), ECS Fargate behind an ALB
+  (TLS 1.3 policy), Secrets Manager, CloudWatch Logs (KMS), KMS, IAM per task, VPC flow logs.
+  Validated, never applied.
+
 ## What I'd do for production
 
-*(Expanded in later phases.)* BAA-covered LLM endpoint (Azure OpenAI / AWS Bedrock), async
-ingestion via a queue (S3 → SQS → worker) instead of synchronous OCR in the request, schema
-migrations (Alembic), a terminology service for LOINC, US Core profile validation of FHIR
-output, and continuous evaluation in CI.
+**AI quality and safety**
+* A BAA-covered model endpoint (Azure OpenAI is already supported via `LLM_PROVIDER=azure`;
+  Bedrock as an alternative).
+* An NER-based de-identifier (Comprehend Medical / Presidio) in front of the regex backstop.
+* Grow the golden set from real de-identified questions, calibrate the LLM judge against
+  clinician labels, and gate deploys on eval trends.
+* A reranker (a cross-encoder) after RRF, and a "use the PDF text layer, OCR only scanned
+  pages" path.
+* Prompt-injection red-teaming of uploaded documents.
+
+**Architecture**
+* Asynchronous ingestion: S3 upload → SQS → OCR/extraction workers, with a status endpoint and
+  idempotent retries, instead of OCR inside the request.
+* Original files in S3 by key.
+* Schema migrations (Alembic) instead of `init.sql`.
+* A terminology service (full LOINC/UCUM) instead of the curated table.
+* US Core profile validation of FHIR output (HAPI validator).
+
+**Security and compliance**
+* An identity provider with MFA and SSO (Cognito, Entra ID or Okta) instead of local users, and
+  httpOnly session cookies behind a single domain.
+* Per-patient access control (e.g. care-team relationships) on top of RBAC.
+* WAF; CloudTrail plus audit logs shipped to immutable storage (S3 Object Lock).
+* SMART refresh tokens and `id_token` validation, with a Redis session store.
+* Penetration testing, a formal HIPAA risk analysis, and BAAs with every vendor touching PHI.
+
+**Operations**
+* OpenTelemetry tracing across web → gateway → AI service (request ids already propagate), plus
+  SLO dashboards and alerting.
+* Blue/green deploys from CI with image signing.
+* Upgrade Node 20 (EOL since April 2026; used here as specified) to the current LTS.

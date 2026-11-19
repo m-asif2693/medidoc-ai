@@ -159,6 +159,8 @@ describe('hardening', () => {
     const res = await request(app).get('/health');
     expect(res.status).toBe(503);
     expect(res.body).toEqual({ status: 'degraded', aiService: 'unavailable' });
+    // ...but liveness (used by the ALB) stays green: no cascading failure
+    expect((await request(app).get('/livez')).status).toBe(200);
   });
 
   it('returns 400 for malformed JSON and 404 for unknown routes', async () => {
