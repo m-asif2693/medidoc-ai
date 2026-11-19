@@ -14,23 +14,34 @@ import hashlib
 import hmac
 import re
 
+# An identifier value. Real OCR sometimes splits it with a space ("SY N-200871"), so a
+# single space is allowed before a further chunk, but only if that chunk contains a
+# digit or hyphen. That keeps a following word ("... SYN-100234 Phone:") out of it.
+# Also used by phi.py, so redaction and pseudonymisation agree on what the ID is.
+ID_VALUE = r"[A-Z0-9][A-Z0-9-]*(?: (?=[A-Z]*[0-9-])[A-Z0-9-]+)*"
+
 _ID_PATTERNS = (
     re.compile(
-        r"\b(?:MRN|Medical\s+Record\s+(?:Number|No\.?|#))\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{3,19})",
+        rf"\b(?:MRN|Medical\s+Record\s+(?:Number|No\.?|#))\s*[:#]?\s*({ID_VALUE})",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\bPatient\s+(?:ID|Identifier|No\.?|Number)\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{3,19})",
+        rf"\bPatient\s+(?:ID|Identifier|No\.?|Number)\s*[:#]?\s*({ID_VALUE})",
         re.IGNORECASE,
     ),
 )
 
 
 def find_patient_identifier(text: str) -> str | None:
-    """Return the first MRN / patient id found in the document text, if any."""
+    """Return the first MRN / patient id found in the document text, if any.
+
+    OCR spaces are removed, so "SY N-200871" and "SYN-200871" give the same pseudonym.
+    """
     for pattern in _ID_PATTERNS:
         if m := pattern.search(text):
-            return m.group(1).upper()
+            identifier = m.group(1).replace(" ", "").upper()
+            if len(identifier) >= 4:
+                return identifier
     return None
 
 

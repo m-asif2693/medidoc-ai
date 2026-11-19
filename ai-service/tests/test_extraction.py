@@ -131,6 +131,7 @@ def test_future_report_date_is_rejected(mock_openai):
     [
         ("13.5", 13.5),
         ("1,200", 1200.0),
+        ("34,1", 34.1),  # decimal comma, seen in real OCR output
         (" 7 ", 7.0),
         ("<0.5", "<0.5"),
         ("Negative", "Negative"),

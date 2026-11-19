@@ -56,6 +56,7 @@ def configure_logging(level: str = "INFO") -> None:
         logging.getLogger(name).handlers[:] = []
         logging.getLogger(name).propagate = True
     logging.getLogger("uvicorn.access").disabled = True
-    # The OpenAI SDK/httpx log request lines at INFO; keep them quiet.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("openai").setLevel(logging.WARNING)
+    # The OpenAI SDK and its HTTP stack log every request line at INFO; keep them quiet.
+    # (openai 3.x ships on "httpx2"/"httpcore2" rather than httpx.)
+    for noisy in ("httpx", "httpx2", "httpcore", "httpcore2", "openai"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)

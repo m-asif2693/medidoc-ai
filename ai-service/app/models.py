@@ -44,6 +44,9 @@ _FLAG_SYNONYMS: dict[str, str] = {
 
 # 13.5 / -2 / 1,200 / 1,200.5 -- deliberately does not accept "<0.5" or "1.2e3"
 _NUMERIC = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+# "34,1": decimal comma (European notation, or OCR misreading the point on real scans).
+# One or two digits after the comma, so "1,200" stays a thousands separator.
+_DECIMAL_COMMA = re.compile(r"[-+]?\d+,\d{1,2}")
 
 
 class ExtractedLabResult(BaseModel):
@@ -89,6 +92,8 @@ class ExtractedLabResult(BaseModel):
                 return None
             if _NUMERIC.fullmatch(s):
                 return float(s.replace(",", ""))
+            if _DECIMAL_COMMA.fullmatch(s):
+                return float(s.replace(",", "."))
             return s
         return v
 

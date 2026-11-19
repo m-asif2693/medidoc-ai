@@ -23,11 +23,16 @@ import re
 from collections import Counter
 from collections.abc import Callable
 
+from .identifiers import ID_VALUE
+
 # ---------------------------------------------------------------------------
 # Patterns. Order matters: specific, labelled patterns run before generic ones.
 # ---------------------------------------------------------------------------
 
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+# Real OCR output inserts spaces around "@" ("jordan.sample@ example.com"), so allow one.
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+[ \t]?@[ \t]?[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+# Label backstop for addresses OCR garbled beyond recognition ("jordan©example.com").
+_EMAIL_LABELLED = re.compile(r"(?i:\bE-?mail(?:\s+address)?\s*:[ \t]*)([^\s\[][^\s]*)")
 
 _SSN_LABELLED = re.compile(
     r"(?i:\b(?:SSN|Social\s+Security(?:\s+(?:No\.?|Number|#))?)\s*[:#]?\s*)"
@@ -45,7 +50,7 @@ _DOB = re.compile(rf"(?i:\b(?:DOB|D\.O\.B\.?|Date\s+of\s+Birth|Birth\s*Date)\s*[
 
 _MRN = re.compile(
     r"(?i:\b(?:MRN|Medical\s+Record\s+(?:Number|No\.?|#)|Patient\s+(?:ID|Identifier|No\.?|Number))"
-    r"\s*[:#]?\s*)([A-Z0-9][A-Z0-9-]{3,19})\b",
+    rf"\s*[:#]?\s*)({ID_VALUE})\b",
     re.IGNORECASE,
 )
 _OTHER_ID = re.compile(
@@ -57,16 +62,27 @@ _OTHER_ID = re.compile(
 _PHONE = re.compile(
     r"(?<![\w-])(?:\+?1[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}(?![\w-])"
 )
+# Label backstop for numbers OCR split oddly ("(555) 01 0-2233").
+_PHONE_LABELLED = re.compile(
+    r"(?i:\b(?:Phone|Tel(?:ephone)?|Mobile|Cell|Fax)\s*(?:No\.?|#)?\s*:[ \t]*)"
+    r"([+(\d][\d ()+.\-]{5,}\d)"
+)
 
-# A capitalised word that is not itself a label (a word directly followed by ":").
-_NAME_WORD = r"(?![A-Za-z'\-]+\s*:)[A-Z][A-Za-z'\-]*\.?"
+# Name after a label. Real OCR splits and mangles names ("J ordan A. Sample", "j0rdan"),
+# so the value is not required to be capitalised words: it is any run of name-ish
+# characters (digits included: OCR swaps o/0, l/1), ending at a column gap (2+ spaces,
+# from preserve_interword_spaces), the next "Label:", any other character, or the end
+# of the line.
 _NAME = re.compile(
     r"(?i:\b(?:Patient(?:\s+Name)?|Pt\.?\s+Name|"
     # bare "Name:" -- but not "Test Name:", "Drug Name:" etc. (fixed-width lookbehinds)
     r"(?<!test )(?<!drug )(?<!file )(?<!product )(?<!facility )(?<!specimen )"
     r"(?<!medication )Name|"
-    r"Emergency\s+Contact|Next\s+of\s+Kin|Guarantor|Spouse|Mother|Father|Guardian)\s*:\s*)"
-    rf"({_NAME_WORD}(?:[ \t]+{_NAME_WORD}){{0,3}})"
+    r"Emergency\s+Contact|Next\s+of\s+Kin|Guarantor|Spouse|Mother|Father|Guardian)"
+    r"\s*:[ \t]*)"
+    r"([A-Za-z0-9][A-Za-z0-9.'\- \t]*?)"
+    r"(?=[ \t]{2,}|[ \t]+[A-Za-z]+[ \t]*:|[ \t]*[^A-Za-z0-9.'\- \t]|[ \t]*$)",
+    re.MULTILINE,
 )
 
 
@@ -82,12 +98,14 @@ def _keep_label(placeholder: str) -> Callable[[re.Match[str]], str]:
 
 _RULES: tuple[tuple[str, re.Pattern[str], Callable[[re.Match[str]], str] | str], ...] = (
     ("EMAIL", _EMAIL, "[EMAIL]"),
+    ("EMAIL", _EMAIL_LABELLED, _keep_label("[EMAIL]")),
     ("SSN", _SSN_LABELLED, _keep_label("[SSN]")),
     ("SSN", _SSN, "[SSN]"),
     ("DOB", _DOB, _keep_label("[DOB]")),
     ("MRN", _MRN, _keep_label("[MRN]")),
     ("ID", _OTHER_ID, _keep_label("[ID]")),
     ("PHONE", _PHONE, "[PHONE]"),
+    ("PHONE", _PHONE_LABELLED, _keep_label("[PHONE]")),
     ("NAME", _NAME, _keep_label("[NAME]")),
 )
 

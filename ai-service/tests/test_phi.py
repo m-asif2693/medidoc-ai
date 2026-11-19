@@ -80,6 +80,52 @@ def test_pattern_variants(text, expected):
     assert redact(text) == expected
 
 
+# Verbatim Tesseract output of sample-data/sample-01-cbc-cmp.pdf, page 1 (run inside the
+# Docker image). OCR split the name ("J ordan") and put a space after "@": both used to
+# slip past capitalised-word / strict e-mail patterns.
+REAL_OCR = "\n".join(
+    [
+        "Patient Name:           J ordan A. Sample                   DOB:                 "
+        "1984-03-12",
+        "Sex:                    F                                 MRN:               SYN-100234",
+        "Phone:                   (555) 010-2233                     Email:               "
+        "jordan.sample@ example.com",
+        "Ordering Provider:     Dr. Casey Placeholder           Specimen:         Venous blood",
+    ]
+)
+
+
+def test_real_ocr_output_is_fully_redacted():
+    out, counts = redact_with_stats(REAL_OCR)
+    for fragment in (
+        "ordan",
+        "Sample",
+        "1984",
+        "SYN-100234",
+        "010-2233",
+        "jordan.sample",
+        "example.com",
+    ):
+        assert fragment not in out, fragment
+    assert counts == {"NAME": 1, "DOB": 1, "MRN": 1, "PHONE": 1, "EMAIL": 1}
+    assert "Dr. Casey Placeholder" in out  # provider names are not patient identifiers
+    assert "Venous blood" in out
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # label backstops for values OCR garbled past the generic patterns
+        ("Email: jordan©example.com", "Email: [EMAIL]"),
+        ("Phone: (555) 01 0-2233", "Phone: [PHONE]"),
+        ("Sex: M MRN: SY N-200871", "Sex: M MRN: [MRN]"),  # OCR split the MRN
+        ("Patient:   j0rdan sample   MRN: [MRN]", "Patient:   [NAME]   MRN: [MRN]"),
+    ],
+)
+def test_ocr_garbled_identifiers(text, expected):
+    assert redact(text) == expected
+
+
 def test_redaction_is_idempotent():
     once = redact(DEMOGRAPHICS)
     assert redact(once) == once

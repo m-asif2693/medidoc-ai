@@ -14,6 +14,9 @@ _UPPER_ONLY = re.compile(rf"(?:<=?|\u2264|less than|up to)\s*({_NUM})", re.IGNOR
 _LOWER_ONLY = re.compile(rf"(?:>=?|\u2265|greater than)\s*({_NUM})", re.IGNORECASE)
 # "150,000" -> "150000" (thousands separators only, not decimal commas)
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}\b)")
+# "4,0" -> "4.0": a comma followed by 1-2 digits is a decimal mark (European notation,
+# or OCR misreading the point, as seen on real scans: "4,0-11.0").
+_DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d{1,2}\b)")
 
 
 @dataclass(frozen=True)
@@ -34,7 +37,7 @@ def parse_reference_range(text: str | None) -> ReferenceRange | None:
     """Best-effort parse. Returns None when the range is not numeric (e.g. "Negative")."""
     if not text:
         return None
-    s = _THOUSANDS.sub("", text)
+    s = _DECIMAL_COMMA.sub(".", _THOUSANDS.sub("", text))
     if m := _BETWEEN.search(s):
         low, high = float(m.group(1)), float(m.group(2))
         if low <= high:

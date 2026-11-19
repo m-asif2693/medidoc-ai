@@ -153,6 +153,13 @@ def test_subject_omitted_without_patient_ref():
         ("\u00b5IU/mL", "u[IU]/mL"),
         ("mIU/L", "m[IU]/L"),
         ("mL/min/1.73m2", "mL/min/{1.73_m2}"),
+        # caret mangled by real OCR
+        ("x10*3/uL", "10*3/uL"),
+        ("x10%3/uL", "10*3/uL"),
+        ("x1073/uL", "10*3/uL"),
+        ("x10*6/uL", "10*6/uL"),
+        ("x10^9/L", "10*9/L"),
+        ("x107/uL", None),
         ("furlongs", None),
         (None, None),
     ],
@@ -168,6 +175,7 @@ def test_to_ucum(unit, ucum):
         ("12.0 \u2013 16.0 g/dL", 12.0, 16.0),
         ("4.0 to 11.0", 4.0, 11.0),
         ("150,000-450,000", 150000.0, 450000.0),
+        ("4,0-11.0", 4.0, 11.0),  # decimal comma (real OCR output)
         ("<200", None, 200.0),
         ("<= 5.6", None, 5.6),
         (">=40", 40.0, None),

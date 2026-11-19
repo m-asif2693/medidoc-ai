@@ -189,7 +189,7 @@ Example `/chat` response:
 ## Tests and verification
 
 ```bash
-cd ai-service && pytest           # 155 unit tests (OpenAI mocked) + 8 integration tests if TEST_DATABASE_URL is set
+cd ai-service && pytest           # 171 unit tests (OpenAI mocked) + 8 integration tests if TEST_DATABASE_URL is set
 cd gateway && npm test            # 41 tests (vitest + supertest)
 cd web && npm run lint && npm run typecheck && npm run build
 cd infra/terraform && terraform init -backend=false && terraform validate
@@ -197,17 +197,33 @@ cd infra/terraform && terraform init -backend=false && terraform validate
 
 | Layer | How it is verified |
 |---|---|
-| AI service logic | 155 unit tests: chunking, LOINC, FHIR, RRF, strict schemas, extraction retry, citation checks, PHI redaction, eval metrics |
+| AI service logic | 171 unit tests: chunking, LOINC, FHIR, RRF, strict schemas, extraction retry, citation checks, PHI redaction, eval metrics |
 | AI service + SQL | 8 integration tests on real PostgreSQL + pgvector: HNSW, FTS, RRF, transactions, audit trigger, internal token, no PHI to the LLM. CI runs them against `pgvector/pgvector:pg16`. |
 | Gateway | 41 tests: auth (forged, expired and `alg:none` tokens), rate limits, RBAC matrix, streaming proxy, validation, CORS/helmet, PKCE RFC vector, the full SMART flow against a mocked EHR |
 | Full stack | Built gateway → AI service → Postgres/pgvector, end to end: login, multipart upload, list, detail, FHIR, chat with page citation, RBAC denial, merged audit trail, CORS preflight, all web pages served |
 | Infrastructure | `terraform fmt -check` + `validate` (0 errors, 0 warnings); compose and workflow YAML parsed |
+| Docker stack | All 4 images built, all services healthy. Via the gateway: login, RBAC 403, a multipart upload that runs **real Tesseract OCR** and reaches OpenAI, a failed upload still audited, the internal-token 401 |
+| Real OCR accuracy | 35 ground-truth lab values across the 3 PDFs, measured inside the image (see below) |
 
-**Not verified on the build machine:** real Tesseract OCR and real OpenAI calls. The machine
-had neither Docker nor an API key, so the end-to-end checks used the PDF text layer in place of
-OCR, a deterministic stand-in LLM, and PGlite (Postgres 18 + pgvector in WASM) instead of the
-PG16 container. With Docker and a key, `docker compose up` plus `python -m eval.run` covers the
-real path. The `Eval` GitHub workflow does the same in CI.
+**What real OCR taught us.** Running Tesseract on the synthetic PDFs, instead of trusting the
+text layer, exposed failure modes that the unit tests (built on clean text) could not:
+
+| Finding | Impact | Fix |
+|---|---|---|
+| Name OCR'd as `J ordan A. Sample` | 🔴 the capitalised-word regex redacted only `J`, so the rest of the name would have reached the LLM | Name values end at column gaps or the next label, not at a capitalisation change |
+| E-mail OCR'd as `jordan.sample@ example.com` | 🔴 the strict e-mail regex missed it | Tolerate OCR spaces, plus label backstops for e-mail and phone |
+| MRN OCR'd as `SY N-200871` (400 DPI) | 🔴 neither redacted nor pseudonymised | Identifier values allow OCR-split chunks; spaces removed before HMAC |
+| `Creatinine 1.3` → `13` at 300 DPI | 🔴 a 10× value error that is consistent with its H flag, so validation can't catch it | Default **400 DPI**: 34/35 values exact vs 34/35 at 300, but the only miss left is benign |
+| `34.1` → `34,1`; `4,0-11.0`; `A1c` → `Alc`; `x10^3` → `x10*3`, `x1073` | 🟠 wrong numbers or ranges, missing LOINC/UCUM codes | Decimal-comma handling, OCR-confusion aliases, power-of-ten unit normalisation |
+
+Each of these is now a regression test built from the verbatim OCR output. After the fixes,
+zero identifiers leak across all three documents, and all three MRNs are found. The lesson for
+production: measure OCR against ground truth, and treat redaction as something to *test on
+real OCR*, not on clean text.
+
+**Still not verified:** real OpenAI calls (no API key on the build machine), i.e. extraction
+quality and answer quality. With a key in `.env`, `docker compose up` plus `python -m
+eval.run` covers that, and the `Eval` GitHub workflow does the same in CI.
 
 ## Evaluation
 
@@ -485,8 +501,9 @@ the service runs both and fuses the result lists with RRF: `score = Σ 1/(k + ra
 ### OCR provider abstraction
 
 Everything downstream depends only on `OcrProvider.extract_pages(bytes, media_type) ->
-[OcrPage(page, text)]`. `TesseractOcrProvider` is the local default (poppler renders one page
-at a time to bound memory; `--psm 6` keeps table rows on one line). `TextractOcrProvider`
+[OcrPage(page, text)]`. `TesseractOcrProvider` is the local default. Poppler renders one page
+at a time to bound memory, `--psm 6` keeps table rows on one line, and 400 DPI was chosen by
+measurement (see *What real OCR taught us*). `TextractOcrProvider`
 shows the AWS swap (`OCR_PROVIDER=textract`). Azure Document Intelligence or a "use the PDF
 text layer, OCR only scanned pages" strategy would plug in the same way.
 

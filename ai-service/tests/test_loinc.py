@@ -23,6 +23,7 @@ from app.models import ExtractedLabReport, ExtractedLabResult, LabReport
         ("Hemoglobin A1c", "4548-4"),
         ("HbA1c", "4548-4"),
         ("Hemoglobin A1C (HbA1c)", "4548-4"),
+        ("Hemoglobin Alc", "4548-4"),  # real Tesseract output for "A1c"
         ("Creatinine, Serum", "2160-0"),
         ("Sodium", "2951-2"),
         ("Potassium", "2823-3"),

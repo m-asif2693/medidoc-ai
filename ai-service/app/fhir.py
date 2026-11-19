@@ -16,6 +16,7 @@ the same ids, which keeps downstream upserts idempotent.
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, date, datetime
 from typing import Any
@@ -71,11 +72,20 @@ _UCUM: dict[str, str] = {
 }
 
 
+# Counts like "x10^3/uL". Real OCR mangles the caret: x10*3, x10%3, x10*%3, and x1073
+# (caret read as 7), so accept those spellings of a 10^3/10^6/10^9 power.
+_POWER_OF_TEN = re.compile(r"x?10(?:\^|\*%|\*|%|7|e)?([369])/(ul|l)")
+
+
 def to_ucum(unit: str | None) -> str | None:
     if not unit:
         return None
     key = unit.replace("\u00b5", "u").replace("\u03bc", "u").replace(" ", "").lower()
-    return _UCUM.get(key)
+    if key in _UCUM:
+        return _UCUM[key]
+    if m := _POWER_OF_TEN.fullmatch(key):
+        return f"10*{m.group(1)}/{'uL' if m.group(2) == 'ul' else 'L'}"
+    return None
 
 
 def lab_report_to_bundle(

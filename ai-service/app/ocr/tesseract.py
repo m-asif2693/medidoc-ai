@@ -17,7 +17,7 @@ class TesseractOcrProvider:
     def __init__(
         self,
         *,
-        dpi: int = 300,
+        dpi: int = 400,
         lang: str = "eng",
         psm: int = 6,
         max_pages: int = 50,

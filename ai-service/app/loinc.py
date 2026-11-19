@@ -92,6 +92,11 @@ _ALIASES: dict[str, tuple[str, ...]] = {
         "haemoglobin a1c",
         "glycated hemoglobin",
         "glycosylated hemoglobin",
+        # Tesseract reads "A1c" as "Alc" (1 -> l) on real scans
+        "hemoglobin alc",
+        "haemoglobin alc",
+        "hbalc",
+        "hb alc",
     ),
     "creatinine": ("creatinine", "creat", "cr"),
     "sodium": ("sodium", "na"),

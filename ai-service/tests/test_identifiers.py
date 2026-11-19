@@ -14,6 +14,10 @@ from app.ocr import sniff_media_type
         ("Medical Record Number # syn-777", "SYN-777"),
         ("Patient ID: 00451234", "00451234"),
         ("No identifiers here", None),
+        # real OCR split the MRN; the pseudonym must still match the unsplit form
+        ("Sex:   M      MRN:     SY N-200871", "SYN-200871"),
+        # ...but a following word without digits is not absorbed
+        ("MRN: SYN-100234 Phone: (555) 010-2233", "SYN-100234"),
     ],
 )
 def test_find_patient_identifier(text, expected):

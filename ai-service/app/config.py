@@ -59,7 +59,9 @@ class Settings(BaseSettings):
 
     # --- OCR ----------------------------------------------------------------
     ocr_provider: Literal["tesseract", "textract"] = "tesseract"
-    ocr_dpi: int = 300
+    # 400 rather than the usual 300: on real output, 300 DPI dropped the decimal point in
+    # bold table text ("Creatinine 1.3" -> "13"); 400 reads it correctly for +0.2 s/page.
+    ocr_dpi: int = 400
     ocr_lang: str = "eng"
     # Page segmentation mode 6 = "single uniform block of text". It keeps each
     # table row on one line, whereas the default (3) can split lab-report columns
