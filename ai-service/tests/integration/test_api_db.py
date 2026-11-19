@@ -21,6 +21,7 @@ import numpy as np
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from app import repository
 from app.config import Settings
@@ -296,6 +297,33 @@ def test_failed_audit_write_withholds_the_response(client, monkeypatch):
     assert response.status_code == 500
     assert "could not be audited" in response.json()["detail"]
     assert client.get("/health").status_code == 200  # non-PHI endpoints are unaffected
+
+
+class _NonClosingServices(Services):
+    def close(self) -> None:
+        pass
+
+
+def test_internal_token_is_enforced_when_configured(client):
+    services = client.app.state.services
+    settings = services.settings.model_copy(
+        update={"internal_api_token": SecretStr("gateway-shared-secret-0123456789abcdef")}
+    )
+    # Share the module's pool, but don't let this app's shutdown close it.
+    locked = _NonClosingServices(**{**vars(services), "settings": settings})
+    with TestClient(create_app(lambda: locked)) as gated:
+        assert gated.get("/health").status_code == 200  # health checks stay open
+        assert gated.get("/documents").status_code == 401
+        # raw non-ASCII header bytes (as a hostile client could send) -> 401, not 500
+        bad = gated.get("/documents", headers={"X-Internal-Token": "wrong\xe9".encode("latin-1")})
+        assert bad.status_code == 401
+        ok = gated.get(
+            "/documents", headers={"X-Internal-Token": "gateway-shared-secret-0123456789abcdef"}
+        )
+        assert ok.status_code == 200
+        # Swagger shows an "Authorize" button for the scheme
+        schemes = gated.get("/openapi.json").json()["components"]["securitySchemes"]
+        assert schemes["APIKeyHeader"]["name"] == "X-Internal-Token"
 
 
 def test_audit_log_is_append_only(client):

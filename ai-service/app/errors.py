@@ -31,6 +31,11 @@ class UnreadableDocumentError(ServiceError):
     public_message = "The document could not be read."
 
 
+class UnauthorizedError(ServiceError):
+    status_code = 401
+    public_message = "Missing or invalid internal service token."
+
+
 class NotFoundError(ServiceError):
     status_code = 404
     public_message = "Not found."

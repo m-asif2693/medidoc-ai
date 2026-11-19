@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr
     # Key for HMAC pseudonymisation of patient identifiers (see identifiers.py).
     pseudonym_secret: SecretStr
+    # Shared secret the gateway sends as X-Internal-Token. When set, every route except
+    # /health requires it, so the identity headers (X-User-Id/Role) can be trusted.
+    # Unset = local development without the gateway.
+    internal_api_token: SecretStr | None = None
 
     # --- LLM ----------------------------------------------------------------
     # "azure" swaps in Azure OpenAI (same SDK surface; can be covered by a BAA).

@@ -3,17 +3,19 @@ suits the blocking work here (OCR is CPU-bound; psycopg/OpenAI calls are sync)."
 
 from __future__ import annotations
 
+import hmac
 from typing import Annotated, Any
 from uuid import UUID
 
 import openai
-from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Request, Response, Security, UploadFile
 from fastapi.responses import JSONResponse
+from fastapi.security import APIKeyHeader
 
 from . import repository
 from .audit import AuditEvent, audited
 from .chat import AnswerGenerationError, answer_question
-from .errors import ConflictError, NotFoundError, UpstreamError
+from .errors import ConflictError, NotFoundError, UnauthorizedError, UpstreamError
 from .fhir import lab_report_to_bundle
 from .ingestion import ingest_document
 from .models import LabReport
@@ -30,8 +32,6 @@ from .schemas import (
 )
 from .services import Services
 
-router = APIRouter()
-
 
 def get_services(request: Request) -> Services:
     return request.app.state.services
@@ -39,8 +39,33 @@ def get_services(request: Request) -> Services:
 
 ServicesDep = Annotated[Services, Depends(get_services)]
 
+# Declared as an OpenAPI security scheme, so Swagger UI shows an "Authorize" button.
+_internal_token_header = APIKeyHeader(name="X-Internal-Token", auto_error=False)
 
-@router.get("/health", response_model=HealthResponse, tags=["ops"])
+
+def verify_internal_token(
+    services: ServicesDep,
+    token: Annotated[str | None, Security(_internal_token_header)],
+) -> None:
+    """Only the gateway knows the token, which is what makes X-User-Id/X-User-Role
+    trustworthy. (In AWS the service is also unreachable except from the gateway's
+    security group: two independent controls.)"""
+    expected = services.settings.internal_api_token
+    if expected is None:
+        return  # local development without the gateway
+    # Compare bytes: compare_digest raises on non-ASCII str input (crafted headers).
+    if token is None or not hmac.compare_digest(
+        token.encode("utf-8"), expected.get_secret_value().encode("utf-8")
+    ):
+        raise UnauthorizedError()
+
+
+# /health stays open for load-balancer and container health checks.
+public_router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_internal_token)])
+
+
+@public_router.get("/health", response_model=HealthResponse, tags=["ops"])
 def health(services: ServicesDep, response: Response) -> HealthResponse:
     try:
         with services.pool.connection(timeout=2) as conn:

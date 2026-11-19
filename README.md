@@ -14,7 +14,7 @@ retrieval (vector + full-text, fused with RRF)** and **page-level, verified cita
 | 1 | Core AI service: OCR, structured extraction, chunking, hybrid RAG, FHIR export, tests | ✅ |
 | 2 | Synthetic sample PDFs + evaluation harness (hit rate, correctness, faithfulness) | ✅ |
 | 3 | HIPAA-style safeguards: PHI redaction, audit logging, secrets | ✅ |
-| 4 | Node/TypeScript gateway: JWT, RBAC, audit, rate limiting, SMART on FHIR OAuth2 | ⏳ |
+| 4 | Node/TypeScript gateway: JWT, RBAC, audit, rate limiting, SMART on FHIR OAuth2 | ✅ |
 | 5 | Next.js dashboard | ⏳ |
 | 6 | Docker, GitHub Actions CI, Terraform (AWS) | ⏳ |
 
@@ -101,6 +101,10 @@ curl -H "Content-Type: application/json" \
 
 `db/init.sql` runs only when the database volume is first created. After schema changes, run
 `docker compose down -v`.
+
+In `/docs`, click **Authorize** and paste `INTERNAL_API_TOKEN` from `.env`. The AI service only
+accepts calls carrying the gateway's internal token. In the full stack, clients go through the
+gateway on `:4000` instead (see below).
 
 ### Running the AI service on the host (hot reload)
 
@@ -192,6 +196,111 @@ Retrieval and generation are scored **separately**, so a bad number points at th
 Faithfulness and correctness are different failure modes. An answer can be faithful but wrong
 (it quoted the wrong row), or correct but unfaithful (right by luck or from prior knowledge,
 without support in the retrieved context).
+
+## API gateway (Node 20 + TypeScript + Express)
+
+The only public entry point (`:4000`). The AI service is internal: it rejects any request
+without the gateway's `X-Internal-Token`, which is what makes the forwarded identity
+trustworthy. In AWS a security group also allows traffic only from the gateway.
+
+```bash
+cd gateway && npm install
+npm run dev            # tsx watch, reads ../.env
+npm test               # 41 tests (vitest + supertest), AI service and EHR mocked
+npm run lint && npm run typecheck && npm run build
+```
+
+```bash
+# log in as a seeded demo user (passwords come from .env)
+TOKEN=$(curl -s localhost:4000/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"clinician@medidoc.test","password":"clinician-demo-pass"}' | jq -r .token)
+curl -H "Authorization: Bearer $TOKEN" -F "file=@sample-data/sample-01-cbc-cmp.pdf" localhost:4000/documents
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"question":"What was the hemoglobin value?"}' localhost:4000/chat
+```
+
+| Method | Path | Permission | Notes |
+|---|---|---|---|
+| `POST` | `/auth/login` | public | scrypt verification, 1 h HS256 JWT, 10 attempts / 15 min / IP |
+| `GET` | `/auth/me` | any user | user + permission list (the UI uses it to show/hide features) |
+| `POST` | `/documents` | `documents:upload` | multipart **streamed** to the AI service (never buffered/parsed), size limit |
+| `GET` | `/documents`, `/documents/:id`, `/documents/:id/fhir` | `documents:read` | zod-validated params |
+| `DELETE` | `/documents/:id` | `documents:delete` (admin) | |
+| `POST` | `/chat` | `chat:query` | strict zod body; 20 / min / user; `include_context` needs `chat:debug` (admin) |
+| `GET` | `/audit-logs` | `audit:read` (admin) | filter by user/action/time, paged; reading it is itself audited |
+| `GET` | `/fhir/launch` | `ehr:connect` | SMART on FHIR authorization URL (PKCE) |
+| `GET` | `/fhir/callback` | public (bound by `state`) | code → token exchange, server-side session |
+| `GET` / `DELETE` | `/fhir/session` | `ehr:connect` | EHR connection status / disconnect |
+| `GET` | `/fhir/patient` | `ehr:connect` | read the in-context Patient from the EHR |
+| `POST` | `/fhir/observations` | `ehr:connect` | write a document's lab results to the EHR |
+| `GET` | `/health` | public | gateway + AI service reachability |
+
+**RBAC.** Roles map to permissions in [`src/rbac.ts`](gateway/src/rbac.ts), and routes only
+ever require *permissions*. Clinicians can upload, view, chat and connect to the EHR. Admins
+can do all of that, plus delete documents, read audit logs, and see raw retrieved context.
+
+**Request pipeline.** The middleware order *is* the security model
+([`src/app.ts`](gateway/src/app.ts)):
+
+1. Request id and access log (path only, never bodies or queries)
+2. `helmet` security headers, then a CORS allowlist (`WEB_ORIGIN`)
+3. Global rate limit, then a 100 kB JSON body limit
+4. Public routes
+5. JWT verification. The algorithm, issuer, audience and expiry are pinned, so `alg:none`
+   and foreign tokens are rejected, and claims are re-validated with zod.
+6. Per-route permission check and zod validation
+7. The handler
+
+**Audit, divided by who can see what.** The AI service audits data access with its outcome:
+uploads, views, FHIR export, chat. The gateway audits what only it sees: logins (success and
+failure), rejected tokens, RBAC denials (403), rate-limit hits (429), audit-log reads, and EHR
+actions. Both write to the same append-only table, with no duplicate rows. The admin view
+shows the merged trail.
+
+### SMART on FHIR (OAuth 2.0 authorization code + PKCE)
+
+```mermaid
+sequenceDiagram
+    participant B as Browser (clinician)
+    participant G as Gateway
+    participant E as EHR auth server (launch.smarthealthit.org)
+    participant F as EHR FHIR R4 API
+    participant A as AI service
+    B->>G: GET /fhir/launch (JWT)
+    G->>F: GET /.well-known/smart-configuration
+    G->>G: PKCE verifier + S256 challenge, random single-use state (10 min)
+    G-->>B: { authorizeUrl }
+    B->>E: authorize?response_type=code&client_id&redirect_uri&scope&state&aud&code_challenge
+    E-->>B: login + patient picker, then 302 /fhir/callback?code&state
+    B->>G: GET /fhir/callback?code&state
+    G->>G: consume state (ties callback to the launching user)
+    G->>E: POST token: code + code_verifier
+    E-->>G: access_token + patient context
+    G-->>B: 303 to the app (token stays server-side)
+    B->>G: GET /fhir/patient (JWT)
+    G->>F: GET Patient/{id} (Bearer EHR token)
+    B->>G: POST /fhir/observations {document_id} (JWT)
+    G->>A: GET /documents/{id}/fhir (our Bundle)
+    G->>F: POST transaction Bundle: Observations re-targeted at Patient/{id},<br/>conditional create (ifNoneExist on our identifier) for idempotency
+```
+
+* **PKCE** (RFC 7636) protects a public client with no secret: an intercepted code is useless
+  without the verifier. The implementation is checked against the RFC's test vector.
+* **`state`** is random and single-use with a 10-minute TTL. It defends against CSRF and code
+  injection, and binds the browser callback to the user who started the launch.
+* **Backend-for-frontend.** The EHR access token never reaches the browser.
+* **Re-targeting.** Our exports reference only the *pseudonymous* `patient_ref`. Only at
+  write time, with the EHR's own patient context, do Observations get
+  `subject: Patient/{id}`. Conditional creates make re-exports idempotent.
+* **Status:** implemented and covered end to end (launch → callback → session → Patient read
+  → Observation write) against a mocked EHR. It has **not** been exercised against the live
+  sandbox in this repo's tests, since that needs an interactive browser login. Production
+  would add refresh tokens, `id_token` validation (JWKS), and a shared session store (Redis)
+  for multiple gateway tasks.
+
+To try it against the sandbox: log in as the clinician, call `GET /fhir/launch`, open the
+returned URL, pick a patient, and you land back on the app. Then call `GET /fhir/patient` and
+`POST /fhir/observations`.
 
 ## HIPAA-style safeguards
 

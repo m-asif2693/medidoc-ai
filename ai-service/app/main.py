@@ -15,7 +15,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from . import __version__
-from .api import router
+from .api import public_router, router
 from .audit import audit_middleware
 from .config import get_settings
 from .errors import ServiceError
@@ -95,6 +95,7 @@ def create_app(services_factory: Callable[[], Services] = _default_services) -> 
                 },
             )
 
+    app.include_router(public_router)
     app.include_router(router)
     return app
 

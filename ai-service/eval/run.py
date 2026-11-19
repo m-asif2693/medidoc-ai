@@ -270,7 +270,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"MediDoc eval: {len(golden)} questions -> {args.base_url} "
         f"(scope={args.scope}, judge={judge.model if judge else 'off'})"
     )
-    with httpx.Client(base_url=args.base_url, timeout=args.timeout) as http:
+    # The AI service requires the gateway's internal token when one is configured.
+    headers = {}
+    if token := os.environ.get("INTERNAL_API_TOKEN"):
+        headers["X-Internal-Token"] = token
+    with httpx.Client(base_url=args.base_url, timeout=args.timeout, headers=headers) as http:
         try:
             http.get("/health").raise_for_status()
         except httpx.HTTPError as exc:
