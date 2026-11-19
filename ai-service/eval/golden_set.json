@@ -1,0 +1,124 @@
+{
+  "description": "Golden Q&A set over the synthetic PDFs in sample-data/. expected_answer=null marks an unanswerable question: the system should decline (found=false). expected_page is the 1-based page holding the answer.",
+  "items": [
+    {
+      "id": "cbc-hemoglobin",
+      "document": "sample-01-cbc-cmp.pdf",
+      "question": "What was the hemoglobin value?",
+      "expected_answer": "11.2 g/dL, flagged low (reference range 12.0-16.0 g/dL).",
+      "expected_page": 1
+    },
+    {
+      "id": "cbc-platelet-range",
+      "document": "sample-01-cbc-cmp.pdf",
+      "question": "What is the reference range for platelets?",
+      "expected_answer": "150-400 x10^3/uL (the platelet count was 245, within range).",
+      "expected_page": 1
+    },
+    {
+      "id": "cmp-potassium",
+      "document": "sample-01-cbc-cmp.pdf",
+      "question": "What was the potassium level and was it flagged?",
+      "expected_answer": "5.4 mmol/L, flagged high (reference range 3.5-5.1 mmol/L).",
+      "expected_page": 2
+    },
+    {
+      "id": "cmp-egfr",
+      "document": "sample-01-cbc-cmp.pdf",
+      "question": "What was the eGFR?",
+      "expected_answer": "47 mL/min/1.73m2, flagged low (reference >=60).",
+      "expected_page": 2
+    },
+    {
+      "id": "cmp-alt",
+      "document": "sample-01-cbc-cmp.pdf",
+      "question": "Was the ALT normal?",
+      "expected_answer": "No. ALT was 52 U/L, flagged high (reference range 7-35 U/L).",
+      "expected_page": 2
+    },
+    {
+      "id": "cbc-follow-up",
+      "document": "sample-01-cbc-cmp.pdf",
+      "question": "What follow-up testing did the lab recommend?",
+      "expected_answer": "A repeat basic metabolic panel in 1 week (and to consider iron studies for the anemia pattern).",
+      "expected_page": 3
+    },
+    {
+      "id": "cbc-hemolysis",
+      "document": "sample-01-cbc-cmp.pdf",
+      "question": "Was there any problem with the specimen?",
+      "expected_answer": "Yes. The specimen showed slight hemolysis, so potassium may be falsely elevated.",
+      "expected_page": 3
+    },
+    {
+      "id": "lipid-ldl",
+      "document": "sample-02-lipid-a1c-thyroid.pdf",
+      "question": "What was the LDL cholesterol?",
+      "expected_answer": "162 mg/dL (calculated), flagged high (reference <100 mg/dL).",
+      "expected_page": 1
+    },
+    {
+      "id": "lipid-triglycerides",
+      "document": "sample-02-lipid-a1c-thyroid.pdf",
+      "question": "What were the triglycerides?",
+      "expected_answer": "210 mg/dL, flagged high (reference <150 mg/dL).",
+      "expected_page": 1
+    },
+    {
+      "id": "a1c",
+      "document": "sample-02-lipid-a1c-thyroid.pdf",
+      "question": "What was the hemoglobin A1c result?",
+      "expected_answer": "7.4%, flagged high (reference range 4.0-5.6%).",
+      "expected_page": 2
+    },
+    {
+      "id": "thyroid",
+      "document": "sample-02-lipid-a1c-thyroid.pdf",
+      "question": "Was thyroid function normal?",
+      "expected_answer": "Yes. TSH 2.15 mIU/L (0.45-4.50) and free T4 1.2 ng/dL (0.8-1.8) were within normal limits.",
+      "expected_page": 2
+    },
+    {
+      "id": "dc-iv-antibiotics",
+      "document": "sample-03-discharge-summary.pdf",
+      "question": "Which intravenous antibiotics was the patient treated with?",
+      "expected_answer": "Ceftriaxone and azithromycin.",
+      "expected_page": 1
+    },
+    {
+      "id": "dc-admission-wbc",
+      "document": "sample-03-discharge-summary.pdf",
+      "question": "What was the WBC count on admission?",
+      "expected_answer": "15.6 x10^3/uL, flagged high (reference range 4.0-11.0).",
+      "expected_page": 2
+    },
+    {
+      "id": "dc-follow-up-imaging",
+      "document": "sample-03-discharge-summary.pdf",
+      "question": "What follow-up imaging was recommended?",
+      "expected_answer": "A repeat chest X-ray in 6 weeks to confirm resolution of the consolidation.",
+      "expected_page": 3
+    },
+    {
+      "id": "dc-allergies",
+      "document": "sample-03-discharge-summary.pdf",
+      "question": "What is the patient allergic to?",
+      "expected_answer": "Sulfa drugs (rash).",
+      "expected_page": 1
+    },
+    {
+      "id": "cbc-vitamin-d-unanswerable",
+      "document": "sample-01-cbc-cmp.pdf",
+      "question": "What was the vitamin D level?",
+      "expected_answer": null,
+      "expected_page": null
+    },
+    {
+      "id": "dc-blood-type-unanswerable",
+      "document": "sample-03-discharge-summary.pdf",
+      "question": "What is the patient's blood type?",
+      "expected_answer": null,
+      "expected_page": null
+    }
+  ]
+}

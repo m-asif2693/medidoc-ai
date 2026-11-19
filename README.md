@@ -12,7 +12,7 @@ retrieval (vector + full-text, fused with RRF)** and **page-level, verified cita
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Core AI service: OCR, structured extraction, chunking, hybrid RAG, FHIR export, tests | ✅ |
-| 2 | Synthetic sample PDFs + evaluation harness (hit rate, correctness, faithfulness) | ⏳ |
+| 2 | Synthetic sample PDFs + evaluation harness (hit rate, correctness, faithfulness) | ✅ |
 | 3 | HIPAA-style safeguards: PHI redaction, audit logging, secrets | ⏳ |
 | 4 | Node/TypeScript gateway: JWT, RBAC, audit, rate limiting, SMART on FHIR OAuth2 | ⏳ |
 | 5 | Next.js dashboard | ⏳ |
@@ -148,17 +148,49 @@ Example `/chat` response:
 
 ```bash
 cd ai-service
-pytest                  # 126 unit tests, OpenAI mocked, no network or DB needed
+pytest                  # 133 unit tests, OpenAI mocked, no network or DB needed
 ruff check . && ruff format --check .
 TEST_DATABASE_URL=postgresql://medidoc:<pw>@localhost:5433/medidoc pytest -m integration
 ```
 
 * **Unit:** chunker, LOINC mapping, FHIR conversion, reference-range parsing, RRF, strict-schema
-  generation, extraction retry loop (mocked OpenAI), citation verification (mocked OpenAI).
+  generation, extraction retry loop (mocked OpenAI), citation verification (mocked OpenAI),
+  eval metrics and a full eval run against a mocked service.
 * **Integration:** the real HTTP API and SQL against Postgres + pgvector, with fake OCR and a
   deterministic fake LLM (bag-of-words embeddings). Covers upload → dedupe → list → FHIR → chat
   with the correct page citation → delete, document-scoped retrieval, and the append-only
   audit-log trigger.
+
+## Evaluation
+
+```bash
+docker compose up -d          # the service under test
+cd ai-service
+python -m eval.run            # judge = gpt-4o-mini; OPENAI_API_KEY is read from ../.env
+python -m eval.run --judge-model gpt-4o --fail-under 0.8   # stronger judge + CI-style gate
+python -m eval.run --no-judge # retrieval/citation metrics only
+python -m eval.run --scope all  # search across all documents instead of one (harder)
+```
+
+The harness uploads the three synthetic PDFs (an idempotent sha256 dedupe), asks the 17
+questions in [`eval/golden_set.json`](ai-service/eval/golden_set.json) (15 answerable,
+covering every page of all three documents, plus 2 unanswerable), then prints a summary table
+and a per-question table and writes a JSON report to `eval/results/`.
+
+Retrieval and generation are scored **separately**, so a bad number points at the stage to fix:
+
+| Metric | Measures | How |
+|---|---|---|
+| Retrieval hit@1 / @3 / @6, MRR | Is the page holding the answer among the chunks the model saw, and how high? | Deterministic: rank of the expected (document, page) in the fused context (`/chat` with `include_context=true`) |
+| Citation page hit rate | Did the answer cite the right page? | Deterministic |
+| Answer correctness | Does the answer state the reference's key facts (value, unit, flag)? | LLM-as-judge, binary verdict with the rationale written first. Unanswerable questions are scored deterministically (must decline) |
+| Faithfulness | Is every claim in the answer supported by the retrieved context? | LLM-as-judge at claim level: supported claims / all claims |
+| Abstention accuracy | On unanswerable questions, does it say "not found"? | Deterministic |
+| Latency mean / p95 | End-to-end `/chat` time | Deterministic |
+
+Faithfulness and correctness are different failure modes. An answer can be faithful but wrong
+(it quoted the wrong row), or correct but unfaithful (right by luck or from prior knowledge,
+without support in the retrieved context).
 
 ## Design decisions and trade-offs
 
@@ -224,6 +256,23 @@ Everything downstream depends only on `OcrProvider.extract_pages(bytes, media_ty
 at a time to bound memory; `--psm 6` keeps table rows on one line). `TextractOcrProvider`
 shows the AWS swap (`OCR_PROVIDER=textract`). Azure Document Intelligence or a "use the PDF
 text layer, OCR only scanned pages" strategy would plug in the same way.
+
+### LLM-as-judge: useful, with known limitations
+
+Judges are models too: they can be lenient, favour longer answers, miss small numeric errors
+(11.2 vs 12.1), and shift with the judge model and prompt wording. They also cost money and
+add nondeterminism to CI. The harness mitigates this:
+
+* Everything that *can* be checked deterministically is (page hits, ranks, abstention), and
+  the judge only gets what genuinely needs language understanding.
+* Binary verdicts instead of 1-10 scores, temperature 0, and structured output with the
+  rationale generated *before* the verdict.
+* Faithfulness is judged per atomic claim, not as one holistic score.
+* The judge model is configurable, and it should be stronger than the model under test
+  (`--judge-model gpt-4o`).
+* 17 questions are enough to catch regressions, not to make statistically strong claims.
+  Production would grow the set from real (de-identified) clinician questions, calibrate the
+  judge against human labels, track trends over time, and gate deploys on them (`--fail-under`).
 
 ### Grounded answers with verified citations
 

@@ -192,6 +192,18 @@ def test_full_document_lifecycle(client):
     assert citation["filename"] == "synthetic-a.pdf"
     assert "11.2" in citation["snippet"]
     assert citation["quote_verified"] is True
+    assert chat["context"] is None  # only returned on request
+
+    debug = client.post(
+        "/chat",
+        json={
+            "question": "What was the hemoglobin value?",
+            "document_ids": [doc["id"]],
+            "include_context": True,
+        },
+    ).json()
+    assert [c["rank"] for c in debug["context"]] == list(range(1, len(debug["context"]) + 1))
+    assert debug["context"][0]["page"] == 2  # hybrid retrieval ranks the hemoglobin page first
 
     assert client.delete(f"/documents/{doc['id']}").status_code == 204
     assert client.get(f"/documents/{doc['id']}").status_code == 404

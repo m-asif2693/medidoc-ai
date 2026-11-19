@@ -20,6 +20,7 @@ from .retrieval import hybrid_search
 from .schemas import (
     ChatRequest,
     ChatResponse,
+    ContextChunk,
     DocumentDetail,
     DocumentSummary,
     HealthResponse,
@@ -128,13 +129,26 @@ def chat(body: ChatRequest, services: ServicesDep) -> ChatResponse:
             limit=settings.retrieval_context_chunks,
             rrf_k=settings.rrf_k,
         )
-        return answer_question(
+        response = answer_question(
             services.llm, model=settings.chat_model, question=body.question, chunks=chunks
         )
     except openai.OpenAIError as exc:
         raise UpstreamError() from exc
     except AnswerGenerationError as exc:
         raise UpstreamError("The AI provider returned an invalid answer. Please retry.") from exc
+
+    if body.include_context:
+        response.context = [
+            ContextChunk(
+                rank=rank,
+                document_id=chunk.document_id,
+                filename=chunk.filename,
+                page=chunk.page,
+                content=chunk.content,
+            )
+            for rank, chunk in enumerate(chunks, start=1)
+        ]
+    return response
 
 
 def _summary_fields(row: dict[str, Any]) -> dict[str, Any]:

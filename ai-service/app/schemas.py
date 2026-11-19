@@ -41,6 +41,13 @@ class ChatRequest(BaseModel):
         max_length=100,
         description="Restrict the search to these documents. Omit (or []) to search all.",
     )
+    include_context: bool = Field(
+        default=False,
+        description=(
+            "Also return the retrieved chunks that were given to the model, in fused rank "
+            "order. For evaluation/debugging; the gateway only allows it for admins."
+        ),
+    )
 
     @field_validator("question")
     @classmethod
@@ -61,10 +68,21 @@ class Citation(BaseModel):
     )
 
 
+class ContextChunk(BaseModel):
+    rank: int  # 1-based position after Reciprocal Rank Fusion
+    document_id: UUID
+    filename: str
+    page: int
+    content: str
+
+
 class ChatResponse(BaseModel):
     answer: str
     found: bool
     citations: list[Citation]
+    context: list[ContextChunk] | None = Field(
+        default=None, description="Only present when include_context=true."
+    )
 
 
 class HealthResponse(BaseModel):
