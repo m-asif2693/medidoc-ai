@@ -187,7 +187,7 @@ def chat(
             services.llm, model=settings.chat_model, question=question, chunks=chunks
         )
     except openai.OpenAIError as exc:
-        raise UpstreamError() from exc
+        raise UpstreamError.from_provider(exc) from exc
     except AnswerGenerationError as exc:
         raise UpstreamError("The AI provider returned an invalid answer. Please retry.") from exc
 

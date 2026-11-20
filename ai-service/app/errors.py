@@ -50,6 +50,20 @@ class UpstreamError(ServiceError):
     status_code = 502
     public_message = "The AI provider request failed. Please retry."
 
+    @classmethod
+    def from_provider(cls, exc: Exception) -> UpstreamError:
+        """Say *why* the provider failed when retrying can't help (bad key, no quota)."""
+        import openai  # local import keeps this module dependency-free
+
+        if isinstance(exc, openai.AuthenticationError):
+            return cls("The AI provider rejected the API key. Check OPENAI_API_KEY.")
+        if isinstance(exc, openai.RateLimitError):
+            body = exc.body if isinstance(exc.body, dict) else {}
+            if body.get("type") == "insufficient_quota" or body.get("code") == "insufficient_quota":
+                return cls("The AI provider account has no remaining credits or quota.")
+            return cls("The AI provider rate limit was hit. Please retry shortly.")
+        return cls()
+
 
 class ServiceUnavailableError(ServiceError):
     status_code = 503

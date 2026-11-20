@@ -125,7 +125,7 @@ def ingest_document(services: Services, *, filename: str | None, data: bytes) ->
             embeddings = embeddings_future.result()
         except (openai.OpenAIError, EmbeddingError) as exc:
             logger.error("embedding failed", extra={"error_type": type(exc).__name__})
-            raise UpstreamError() from exc
+            raise UpstreamError.from_provider(exc) from exc
         report, extraction_error = extraction_future.result()
 
     # 5. One transaction for the document and all of its chunks.
