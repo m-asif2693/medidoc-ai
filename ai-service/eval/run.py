@@ -1,8 +1,8 @@
 """Run the golden-set evaluation against a running AI service.
 
     cd ai-service
-    python -m eval.run                          # LLM judge: gpt-4o-mini
-    python -m eval.run --judge-model gpt-4o     # stronger judge than the model under test
+    python -m eval.run                          # judge: same provider as the service
+    python -m eval.run --judge-model <model>    # pick another judge model
     python -m eval.run --no-judge               # retrieval + citation metrics only (no key)
     python -m eval.run --scope all              # search across all documents (harder)
     python -m eval.run --fail-under 0.8         # non-zero exit below 80% correctness (CI)
@@ -238,7 +238,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="document: restrict each question to its document (default)",
     )
     parser.add_argument("--k", type=int, default=6, help="chunks given to the model (context size)")
-    parser.add_argument("--judge-model", default=os.environ.get("JUDGE_MODEL", "gpt-4o-mini"))
+    parser.add_argument(
+        "--judge-model",
+        default=os.environ.get("JUDGE_MODEL"),
+        help="default: openai/gpt-oss-120b on Groq, gpt-4o-mini on OpenAI",
+    )
     parser.add_argument("--no-judge", action="store_true", help="skip LLM-as-judge metrics")
     parser.add_argument("--timeout", type=float, default=300.0, help="HTTP timeout (seconds)")
     parser.add_argument(
@@ -251,19 +255,37 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def judge_client() -> tuple[openai.OpenAI, str] | str:
+    """The judge uses the same provider as the service (LLM_PROVIDER, default groq).
+
+    Returns (client, default judge model), or an error message if the key is missing.
+    """
+    provider = os.environ.get("LLM_PROVIDER", "groq").strip().lower()
+    if provider == "groq":
+        key = os.environ.get("GROQ_API_KEY")
+        if not key:
+            return "GROQ_API_KEY is not set (needed by the judge). Set it or use --no-judge."
+        base_url = os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
+        return openai.OpenAI(api_key=key, base_url=base_url, max_retries=5), "openai/gpt-oss-120b"
+    key = os.environ.get("OPENAI_API_KEY")
+    if not key:
+        return "OPENAI_API_KEY is not set (needed by the judge). Set it or use --no-judge."
+    return openai.OpenAI(api_key=key, max_retries=5), "gpt-4o-mini"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    # Before parsing: JUDGE_MODEL / keys may come from .env (real env vars win).
+    load_dotenv(REPO_ROOT / ".env")
     args = _parse_args(argv)
-    load_dotenv(REPO_ROOT / ".env")  # OPENAI_API_KEY for the judge; real env vars win
 
     judge: LlmJudge | None = None
     if not args.no_judge:
-        if not os.environ.get("OPENAI_API_KEY"):
-            print(
-                "OPENAI_API_KEY is not set (needed by the judge). Set it or use --no-judge.",
-                file=sys.stderr,
-            )
+        built = judge_client()
+        if isinstance(built, str):
+            print(built, file=sys.stderr)
             return 2
-        judge = LlmJudge(openai.OpenAI(), args.judge_model)
+        client, default_model = built
+        judge = LlmJudge(client, args.judge_model or default_model)
 
     golden = load_golden(args.golden)
     print(

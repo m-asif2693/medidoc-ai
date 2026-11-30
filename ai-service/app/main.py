@@ -43,7 +43,8 @@ def create_app(services_factory: Callable[[], Services] = _default_services) -> 
                 "ocr_provider": services.ocr.name,
                 "llm_provider": services.settings.llm_provider,
                 "chat_model": services.settings.chat_model,
-                "embedding_model": services.settings.embedding_model,
+                "embedder": services.embedder.name,
+                "embedding_dimensions": services.embedder.dimensions,
             },
         )
         try:

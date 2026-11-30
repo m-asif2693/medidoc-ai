@@ -31,12 +31,18 @@ services:
     build: ./ai-service
     environment:
       DATABASE_URL: *db-url
-      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in .env}
       PSEUDONYM_SECRET: ${PSEUDONYM_SECRET:?Set PSEUDONYM_SECRET in .env}
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?Set INTERNAL_API_TOKEN in .env}
-      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
-      CHAT_MODEL: ${CHAT_MODEL:-gpt-4o-mini}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      # LLM: Groq by default (OpenAI / Azure OpenAI selectable). The service checks at
+      # startup that the key for the chosen provider is present.
+      LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      CHAT_MODEL: ${CHAT_MODEL:-openai/gpt-oss-120b}
+      # Embeddings run locally (bge-small, 384 dims, baked into the image).
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-384}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
       # Exposed on localhost for Swagger (/docs) and the eval harness. In AWS the

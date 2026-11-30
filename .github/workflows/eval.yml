@@ -1,5 +1,5 @@
 # Continuous evaluation: runs the golden-set eval against the full stack with real OCR
-# and a real LLM. Manual (it costs API credits) and needs the OPENAI_API_KEY secret.
+# and a real LLM (Groq). Manual (it uses API quota) and needs the GROQ_API_KEY secret.
 # Fails the run if answer correctness drops below the threshold.
 name: Eval
 
@@ -11,7 +11,7 @@ on:
         default: "0.8"
       judge_model:
         description: Judge model
-        default: gpt-4o-mini
+        default: openai/gpt-oss-120b
 
 permissions:
   contents: read
@@ -29,11 +29,11 @@ jobs:
           cache-dependency-path: ai-service/requirements*.txt
       - name: Configure secrets for the stack
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: |
-          test -n "$OPENAI_API_KEY" || { echo "OPENAI_API_KEY secret is not set"; exit 1; }
+          test -n "$GROQ_API_KEY" || { echo "GROQ_API_KEY secret is not set"; exit 1; }
           cp .env.example .env
-          sed -i "s|^OPENAI_API_KEY=.*|OPENAI_API_KEY=${OPENAI_API_KEY}|" .env
+          sed -i "s|^GROQ_API_KEY=.*|GROQ_API_KEY=${GROQ_API_KEY}|" .env
           for key in POSTGRES_PASSWORD PSEUDONYM_SECRET INTERNAL_API_TOKEN JWT_SECRET; do
             sed -i "s|^${key}=.*|${key}=$(openssl rand -hex 24)|" .env
           done

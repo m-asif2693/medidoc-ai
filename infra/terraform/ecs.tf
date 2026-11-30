@@ -76,7 +76,10 @@ resource "aws_ecs_task_definition" "ai_service" {
       { name = "LLM_PROVIDER", value = var.llm_provider },
       { name = "AZURE_OPENAI_ENDPOINT", value = var.azure_openai_endpoint },
       { name = "CHAT_MODEL", value = var.chat_model },
-      { name = "EMBEDDING_MODEL", value = var.embedding_model },
+      # Embeddings run inside the task (bge-small ONNX baked into the image), so
+      # document text is never sent out to be indexed. Must match vector(384).
+      { name = "EMBEDDING_PROVIDER", value = "local" },
+      { name = "EMBEDDING_DIMENSIONS", value = "384" },
       { name = "PHI_REDACTION_ENABLED", value = "true" },
       { name = "LOG_LEVEL", value = "INFO" },
     ]

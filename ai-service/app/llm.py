@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+import openai
 from openai import AzureOpenAI, OpenAI
 from pydantic import BaseModel
 
@@ -12,14 +13,24 @@ from .config import Settings
 
 
 def build_openai_client(settings: Settings) -> OpenAI:
+    """Chat/extraction client. Groq, OpenAI and Azure OpenAI share one API surface, so
+    swapping providers is configuration only; nothing downstream changes."""
     common: dict[str, Any] = {
-        "api_key": settings.openai_api_key.get_secret_value(),
         "timeout": settings.openai_timeout_seconds,
         "max_retries": settings.openai_max_retries,
     }
+    if settings.llm_provider == "groq":
+        assert settings.groq_api_key is not None  # enforced by Settings
+        return OpenAI(
+            api_key=settings.groq_api_key.get_secret_value(),
+            base_url=settings.groq_base_url,
+            **common,
+        )
+    assert settings.openai_api_key is not None  # enforced by Settings
+    common["api_key"] = settings.openai_api_key.get_secret_value()
     if settings.llm_provider == "azure":
-        # Same SDK surface as OpenAI, so nothing downstream changes. Azure OpenAI can
-        # be covered by Microsoft's BAA -- the realistic production choice for PHI.
+        # Azure OpenAI can be covered by Microsoft's BAA: the realistic production
+        # choice for PHI. Model names become deployment names.
         if not settings.azure_openai_endpoint:
             raise ValueError("AZURE_OPENAI_ENDPOINT is required when LLM_PROVIDER=azure")
         return AzureOpenAI(
@@ -28,6 +39,25 @@ def build_openai_client(settings: Settings) -> OpenAI:
             **common,
         )
     return OpenAI(**common)
+
+
+def schema_rejection(exc: Exception) -> tuple[str, str] | None:
+    """If the provider rejected the model's output for not matching the JSON Schema,
+    return (reason, failed_output); otherwise None.
+
+    OpenAI enforces strict schemas while decoding, so this never happens there. Groq
+    validates *after* generation and answers 400 `json_validate_failed`, with the
+    failed output attached: semantically the same as a Pydantic validation failure,
+    so the caller can feed it back and retry instead of failing the request.
+    """
+    if not isinstance(exc, openai.BadRequestError):
+        return None
+    body = exc.body if isinstance(exc.body, dict) else {}
+    body = body.get("error", body) if isinstance(body.get("error"), dict) else body
+    if body.get("code") != "json_validate_failed" and "failed_generation" not in body:
+        return None
+    reason = str(body.get("message") or "output did not match the JSON schema")
+    return reason, str(body.get("failed_generation") or "")
 
 
 # Keywords removed from Pydantic's JSON Schema. Strict mode rejects `default`, and

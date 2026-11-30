@@ -15,7 +15,7 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.llm import response_format
+from app.llm import response_format, schema_rejection
 
 M = TypeVar("M", bound=BaseModel)
 
@@ -75,10 +75,16 @@ class LlmJudge:
         return self._ask(FAITHFULNESS_PROMPT, content, FaithfulnessVerdict, "faithfulness")
 
     def _ask(self, system: str, user: str, model: type[M], name: str) -> M:
-        completion = self._client.chat.completions.create(
-            model=self.model,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-            response_format=response_format(model, name),
-            temperature=0,
-        )
+        request = {
+            "model": self.model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "response_format": response_format(model, name),
+            "temperature": 0,
+        }
+        try:
+            completion = self._client.chat.completions.create(**request)
+        except Exception as exc:
+            if schema_rejection(exc) is None:  # Groq's post-generation schema check
+                raise
+            completion = self._client.chat.completions.create(**request)
         return model.model_validate_json(completion.choices[0].message.content or "")

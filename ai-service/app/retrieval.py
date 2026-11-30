@@ -20,7 +20,7 @@ from typing import Any, TypeVar
 from uuid import UUID
 
 from . import repository
-from .embeddings import embed_texts
+from .embeddings import Embedder
 from .repository import RetrievedChunk
 
 logger = logging.getLogger(__name__)
@@ -56,20 +56,16 @@ def reciprocal_rank_fusion(
 
 def hybrid_search(
     pool: Any,
-    client: Any,
+    embedder: Embedder,
     *,
     question: str,
     document_ids: Sequence[UUID] | None,
-    embedding_model: str,
-    embedding_dimensions: int,
     candidates: int,
     limit: int,
     rrf_k: int,
 ) -> list[RetrievedChunk]:
-    # Embed first, so no pooled DB connection is held during the network call.
-    [query_embedding] = embed_texts(
-        client, [question], model=embedding_model, dimensions=embedding_dimensions
-    )
+    # Embed first, so no pooled DB connection is held while the model runs.
+    query_embedding = embedder.embed_query(question)
     with pool.connection() as conn:
         vector_hits = repository.vector_search(
             conn, query_embedding, limit=candidates, document_ids=document_ids

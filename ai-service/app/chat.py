@@ -19,7 +19,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .llm import response_format
+from .llm import response_format, schema_rejection
 from .repository import RetrievedChunk
 from .schemas import ChatResponse, Citation
 
@@ -71,15 +71,23 @@ def answer_question(
     if not chunks:
         return _not_found()
 
-    completion = client.chat.completions.create(
-        model=model,
-        messages=[
+    request = {
+        "model": model,
+        "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": build_user_prompt(question, chunks)},
         ],
-        response_format=response_format(_GroundedAnswer, "grounded_answer"),
-        temperature=0,
-    )
+        "response_format": response_format(_GroundedAnswer, "grounded_answer"),
+        "temperature": 0,
+    }
+    try:
+        completion = client.chat.completions.create(**request)
+    except Exception as exc:
+        # Groq checks the schema after generation; one fresh attempt usually passes.
+        if schema_rejection(exc) is None:
+            raise
+        logger.warning("answer rejected by provider schema check; retrying once")
+        completion = client.chat.completions.create(**request)
     message = completion.choices[0].message
     if getattr(message, "refusal", None):
         logger.warning("model refused to answer")

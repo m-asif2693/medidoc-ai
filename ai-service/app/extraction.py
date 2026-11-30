@@ -17,7 +17,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from .llm import response_format
+from .llm import response_format, schema_rejection
 from .models import ExtractedLabReport
 
 logger = logging.getLogger(__name__)
@@ -60,15 +60,37 @@ def extract_lab_report(
         {"role": "user", "content": f"<document>\n{document_text}\n</document>"},
     ]
     fmt = response_format(ExtractedLabReport, "lab_report")
-    last_error: ValidationError | None = None
+    failures: list[str] = []
 
     for attempt in range(1, max_attempts + 1):
-        completion = client.chat.completions.create(
-            model=model,
-            messages=messages,
-            response_format=fmt,
-            temperature=0,
-        )
+        try:
+            completion = client.chat.completions.create(
+                model=model,
+                messages=messages,
+                response_format=fmt,
+                temperature=0,
+            )
+        except Exception as exc:
+            rejected = schema_rejection(exc)
+            if rejected is None:
+                raise
+            # Provider-side schema check failed (Groq): same remedy as a validation
+            # error -- show the model its output and the reason, then retry.
+            reason, failed_output = rejected
+            failures.append("schema rejected by provider")
+            logger.warning(
+                "extraction rejected by provider schema check", extra={"attempt": attempt}
+            )
+            if failed_output:
+                messages.append({"role": "assistant", "content": failed_output})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": f"Your previous output did not match the required JSON schema "
+                    f"({reason}). Return the complete JSON, exactly matching the schema.",
+                }
+            )
+            continue
         choice = completion.choices[0]
         if getattr(choice.message, "refusal", None):
             raise ExtractionError("model refused the extraction request")
@@ -79,7 +101,7 @@ def extract_lab_report(
         try:
             report = ExtractedLabReport.model_validate_json(raw)
         except ValidationError as exc:
-            last_error = exc
+            failures.append(f"{exc.error_count()} validation errors")
             # Log counts and locations only -- never the raw output (it is PHI).
             logger.warning(
                 "extraction validation failed",
@@ -98,9 +120,8 @@ def extract_lab_report(
         )
         return report
 
-    error_count = last_error.error_count() if last_error else 0
     raise ExtractionError(
-        f"output failed validation after {max_attempts} attempts ({error_count} errors)"
+        f"output failed validation after {max_attempts} attempts ({'; '.join(failures)})"
     )
 
 

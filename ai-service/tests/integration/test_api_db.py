@@ -25,9 +25,10 @@ from pydantic import SecretStr
 
 from app import repository
 from app.config import Settings
+from app.embeddings import OpenAIEmbedder
 from app.main import create_app
 from app.ocr import OcrPage
-from app.services import Services, create_pool
+from app.services import Services, check_embedding_dimensions, create_pool
 from tests.helpers import WordTokenizer, chat_completion
 
 pytestmark = pytest.mark.integration
@@ -138,13 +139,21 @@ def client() -> Any:
 
     settings = Settings(
         database_url=DATABASE_URL,
+        llm_provider="openai",
         openai_api_key="sk-test-not-used",
         pseudonym_secret="integration-test-secret-123",
         _env_file=None,
     )
     pool = create_pool(DATABASE_URL, max_size=2)
+    check_embedding_dimensions(pool, settings.embedding_dimensions)  # schema is vector(384)
+    fake = FakeOpenAI()
     services = Services(
-        settings=settings, pool=pool, llm=FakeOpenAI(), ocr=FakeOcr(), tokenizer=WordTokenizer()
+        settings=settings,
+        pool=pool,
+        llm=fake,
+        embedder=OpenAIEmbedder(fake, model="fake", dimensions=settings.embedding_dimensions),
+        ocr=FakeOcr(),
+        tokenizer=WordTokenizer(),
     )
     with TestClient(create_app(lambda: services)) as test_client:
         yield test_client
@@ -324,6 +333,12 @@ def test_internal_token_is_enforced_when_configured(client):
         # Swagger shows an "Authorize" button for the scheme
         schemes = gated.get("/openapi.json").json()["components"]["securitySchemes"]
         assert schemes["APIKeyHeader"]["name"] == "X-Internal-Token"
+
+
+def test_embedding_dimension_mismatch_fails_fast(client):
+    pool = client.app.state.services.pool
+    with pytest.raises(RuntimeError, match=r"vector\(384\).*EMBEDDING_DIMENSIONS=1536"):
+        check_embedding_dimensions(pool, 1536)
 
 
 def test_audit_log_is_append_only(client):

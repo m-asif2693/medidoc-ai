@@ -21,7 +21,7 @@ from psycopg import errors as pg_errors
 
 from . import repository
 from .chunking import PageText, chunk_pages
-from .embeddings import EmbeddingError, embed_texts
+from .embeddings import EmbeddingError
 from .errors import (
     DocumentTooLargeError,
     ServiceUnavailableError,
@@ -108,17 +108,12 @@ def ingest_document(services: Services, *, filename: str | None, data: bytes) ->
         else None
     )
 
-    # 4. Embedding and extraction are independent network-bound calls: run them
-    #    concurrently. Embedding failure is fatal (no chunks = no search); extraction
-    #    failure is recorded on the document but does not block ingestion.
+    # 4. Embedding (local model or API) and extraction (LLM API) are independent:
+    #    run them concurrently. Embedding failure is fatal (no chunks = no search);
+    #    extraction failure is recorded on the document but does not block ingestion.
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="ingest") as executor:
         embeddings_future = executor.submit(
-            embed_texts,
-            services.llm,
-            [c.content for c in chunks],
-            model=settings.embedding_model,
-            dimensions=settings.embedding_dimensions,
-            batch_size=settings.embedding_batch_size,
+            services.embedder.embed_documents, [c.content for c in chunks]
         )
         extraction_future = executor.submit(_extract, services, redacted_pages, patient_ref)
         try:

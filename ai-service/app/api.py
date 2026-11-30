@@ -15,6 +15,7 @@ from fastapi.security import APIKeyHeader
 from . import repository
 from .audit import AuditEvent, audited
 from .chat import AnswerGenerationError, answer_question
+from .embeddings import EmbeddingError
 from .errors import ConflictError, NotFoundError, UnauthorizedError, UpstreamError
 from .fhir import lab_report_to_bundle
 from .ingestion import ingest_document
@@ -174,11 +175,9 @@ def chat(
     try:
         chunks = hybrid_search(
             services.pool,
-            services.llm,
+            services.embedder,
             question=question,
             document_ids=body.document_ids,
-            embedding_model=settings.embedding_model,
-            embedding_dimensions=settings.embedding_dimensions,
             candidates=settings.retrieval_candidates,
             limit=settings.retrieval_context_chunks,
             rrf_k=settings.rrf_k,
@@ -186,7 +185,7 @@ def chat(
         response = answer_question(
             services.llm, model=settings.chat_model, question=question, chunks=chunks
         )
-    except openai.OpenAIError as exc:
+    except (openai.OpenAIError, EmbeddingError) as exc:
         raise UpstreamError.from_provider(exc) from exc
     except AnswerGenerationError as exc:
         raise UpstreamError("The AI provider returned an invalid answer. Please retry.") from exc

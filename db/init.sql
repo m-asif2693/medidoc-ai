@@ -42,8 +42,9 @@ CREATE TABLE IF NOT EXISTS chunks (
     chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
     content     TEXT    NOT NULL,
     token_count INTEGER NOT NULL,
-    -- text-embedding-3-small, 1536 dims.
-    embedding   vector(1536) NOT NULL,
+    -- 384 dims: bge-small-en-v1.5 (local ONNX, the default), or text-embedding-3-small
+    -- with dimensions=384. Must equal EMBEDDING_DIMENSIONS (checked at startup).
+    embedding   vector(384) NOT NULL,
     -- Generated column: the full-text vector can never drift out of sync
     -- with `content`.
     tsv         tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED,

@@ -119,12 +119,6 @@ variable "chat_model" {
   default     = "gpt-4o-mini"
 }
 
-variable "embedding_model" {
-  description = "Embedding model (deployment name on Azure); must produce 1536-dim vectors."
-  type        = string
-  default     = "text-embedding-3-small"
-}
-
 variable "db_instance_class" {
   description = "RDS instance class."
   type        = string
